@@ -79,6 +79,27 @@ pub const Path = struct {
         }
     }
 
+    /// For outlines that do not come from path data.
+    pub fn moveTo(p: *Path, q: Point) void {
+        p.finish(true);
+        p.to(q.x, q.y);
+    }
+    pub fn lineTo(p: *Path, q: Point) void {
+        p.to(q.x, q.y);
+    }
+    pub fn curveTo(p: *Path, b: Point, c: Point) void {
+        const a = p.current.items[p.current.items.len - 1];
+        const steps = 6;
+        for (1..steps + 1) |i| {
+            const t = @as(f32, @floatFromInt(i)) / steps;
+            const u = 1 - t;
+            p.to(u * u * a.x + 2 * u * t * b.x + t * t * c.x, u * u * a.y + 2 * u * t * b.y + t * t * c.y);
+        }
+    }
+    pub fn done(p: *Path) void {
+        p.finish(true);
+    }
+
     pub fn parse(d: []const u8) !Path {
         var p: Path = .{};
         errdefer p.deinit();

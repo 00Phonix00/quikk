@@ -89,7 +89,7 @@ pub fn build(b: *std.Build) void {
         }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
-    for ([_][]const u8{ "path", "canvas" }) |name| {
+    for ([_][]const u8{ "path", "canvas", "truetype" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/husk/{s}.zig", .{name})),
             .target = target,
