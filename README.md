@@ -8,7 +8,7 @@ between the people in the conversation, encrypted. A small public chain certifie
 Needs macOS on Apple silicon and Zig 0.17.
 
 ```bash
-pnpm app
+zig build run
 ```
 
 `pnpm dev` starts a browser demo of the same design with made-up people. It connects to nobody.

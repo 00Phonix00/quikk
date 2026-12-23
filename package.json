@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
-    "app": "PATH=/opt/homebrew/bin:$PATH zig build && open zig-out/Quikk.app",
+    "app": "PATH=/opt/homebrew/bin:$PATH zig build run",
     "test:native": "PATH=/opt/homebrew/bin:$PATH zig build test node && zig build install node -Dtesting=true && for t in peers relay hide mail voice; do node native/test/$t.ts || exit 1; done && for t in offer sealed; do node native/test/$t.ts zig-out/bin/quikk-node-test || exit 1; done"
   },
   "devDependencies": {

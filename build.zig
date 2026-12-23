@@ -71,6 +71,12 @@ pub fn build(b: *std.Build) void {
     for (parts) |p| sign.step.dependOn(p);
     install.dependOn(&sign.step);
 
+    const open = b.addSystemCommand(&.{"/usr/bin/open"});
+    open.addDirectoryArg(.{ .relative = .{ .base = .install_prefix, .sub_path = if (testing) "QuikkTest.app" else "Quikk.app" } });
+    open.has_side_effects = true;
+    open.step.dependOn(install);
+    b.step("run", "Build the app and open it").dependOn(&open.step);
+
     // One program per part, so they build and run side by side.
     const test_step = b.step("test", "Run the unit tests");
     for ([_][]const u8{ "ring", "chain", "noise", "net", "node", "relay", "mail" }) |name| {
