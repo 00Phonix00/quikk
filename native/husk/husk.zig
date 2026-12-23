@@ -217,6 +217,32 @@ pub fn copy(text: []const u8) void {
     _ = msg(bool, board, "setString:forType:", .{ str(text), str("public.utf8-plain-text") });
 }
 
+/// Plays a short WAV recording, at a volume from 0 to 1. The bytes have to stay.
+pub fn play(name: []const u8, wav: []const u8, volume: f32) void {
+    if (options.testing) return played.append(gpa, name) catch {};
+    const pool = objc.objc_autoreleasePoolPush();
+    defer objc.objc_autoreleasePoolPop(pool);
+    const got = players.getOrPut(gpa, wav.ptr) catch return;
+    if (!got.found_existing) {
+        const data = msg(id, objc.class("NSData"), "dataWithBytesNoCopy:length:freeWhenDone:", .{ @as([*]const u8, wav.ptr), wav.len, false });
+        got.value_ptr.* = msg(id, msg(id, objc.class("NSSound"), "alloc", .{}), "initWithData:", .{data});
+    }
+    const s = got.value_ptr.*;
+    _ = msg(bool, s, "stop", .{});
+    msg(void, s, "setVolume:", .{volume});
+    _ = msg(bool, s, "play", .{});
+}
+var players: std.AutoHashMapUnmanaged([*]const u8, id) = .empty;
+/// What a test would have heard.
+var played: std.ArrayList([]const u8) = .empty;
+
+/// Whether the person is using this window right now.
+pub fn focused() bool {
+    if (options.testing) return test_focused;
+    return msg(bool, msg(id, objc.class("NSApplication"), "sharedApplication", .{}), "isActive", .{});
+}
+var test_focused = true;
+
 /// Opens a web link in the person's browser.
 pub fn openLink(link: []const u8) void {
     if (!std.mem.startsWith(u8, link, "https://") and !std.mem.startsWith(u8, link, "http://")) return;
@@ -619,6 +645,11 @@ fn testLine(text: []const u8) void {
         state.mx = std.fmt.parseFloat(f32, it.first()) catch 0;
         state.my = std.fmt.parseFloat(f32, it.rest()) catch 0;
         present();
+    } else if (eq(u8, cmd, "focus")) {
+        test_focused = eq(u8, arg, "on");
+    } else if (eq(u8, cmd, "sounds")) {
+        defer played.clearRetainingCapacity();
+        return answer(.{ .played = played.items });
     } else if (eq(u8, cmd, "pick")) {
         test_pick = gpa.dupe(u8, arg) catch "";
     } else if (eq(u8, cmd, "type")) {

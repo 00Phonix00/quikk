@@ -364,14 +364,20 @@ fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
         const screen: Rect = .{ .x = stage.x, .y = stage.y, .w = stage.w, .h = stage.h - strip - 12 };
         const who = app.model.person(share.watching.?);
         const hover = u.over(screen);
-        if (!share.draw(u, screen)) {
+        const shown = share.draw(u, screen);
+        if (shown == null) {
             u.c.round(screen, 16, kit.c.rail);
             const note = std.fmt.allocPrint(app.arena(), "Waiting for {s}'s screen", .{who.name}) catch "";
             _ = u.label(kit.body, note, screen.x + (screen.w - u.t.width(kit.body, note)) / 2, screen.y + screen.h / 2 - 11, kit.line_height, screen.w, kit.c.muted);
         }
         const leave = "Stop watching";
         const lw = kit.buttonWidth(u, leave);
-        if (hover or u.record) if (kit.button(u, id(.{"unwatch"}), leave, .{ .x = screen.x + (screen.w - lw) / 2, .y = screen.bottom() - 14 - kit.button_height, .w = lw, .h = kit.button_height }, .{})) share.watch(null);
+        if (hover or u.record) {
+            const box: Rect = .{ .x = screen.x + (screen.w - lw) / 2, .y = (shown orelse screen).bottom() - 14 - kit.button_height, .w = lw, .h = kit.button_height };
+            // The picture must not shine through.
+            u.c.round(box, 9, kit.c.main);
+            if (kit.button(u, id(.{"unwatch"}), leave, box, .{})) share.watch(null);
+        }
         stage.y = stage.bottom() - strip;
         stage.h = strip;
     }

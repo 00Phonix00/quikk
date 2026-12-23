@@ -20,11 +20,12 @@ const trimmed = dialogs.trimmed;
 const print = dialogs.print;
 const plural = dialogs.plural;
 
-pub const Section = enum { profile, certified, appearance, privacy, relays };
+pub const Section = enum { profile, certified, appearance, sounds, privacy, relays };
 const sections = [_]struct { Section, []const u8, []const u8 }{
     .{ .profile, "Profile", icons.user_round },
     .{ .certified, "Certified name", icons.shield_check },
     .{ .appearance, "Appearance", icons.palette },
+    .{ .sounds, "Sounds", icons.volume_2 },
     .{ .privacy, "Privacy", icons.eye_off },
     .{ .relays, "Relays", icons.waypoints },
 };
@@ -100,6 +101,7 @@ pub fn page(u: *Ui, r: Rect) void {
         .profile => profile(u, &p),
         .certified => certified(u, &p),
         .appearance => appearance(u, &p),
+        .sounds => sounds(u, &p),
         .privacy => privacy(u, &p),
         .relays => relays(u, &p),
     }
@@ -236,6 +238,18 @@ fn appearance(u: *Ui, p: *Page) void {
         x += w + 16;
     }
     p.y += h + 34;
+}
+
+fn sounds(u: *Ui, p: *Page) void {
+    heading(u, p, "Volume");
+    var x = p.x;
+    inline for (.{ .{ "Off", .off }, .{ "Quiet", .quiet }, .{ "Normal", .normal }, .{ "Loud", .loud } }) |s| {
+        var hit = false;
+        x += kit.radio(u, id(.{ "volume", s[0] }), s[0], x, p.y, app.sounds.volume == s[1], &hit) + 22;
+        if (hit) app.setVolume(s[1]);
+    }
+    p.y += kit.line_height + 8;
+    say(u, p, "For new messages, and when somebody joins, leaves or shows their screen in your voice channel. Messages stay silent while you are busy.", kit.c.muted);
 }
 
 fn privacy(u: *Ui, p: *Page) void {

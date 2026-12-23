@@ -19,6 +19,7 @@ const check = (what: string, ok: boolean) => {
 }
 const picture = async (w: Window, name: string) => { if (shots) await w.picture(join(shots, name)) }
 const code = async (w: Window) => (await w.screen()).text.split('\n').find((l) => l.startsWith('quikk:'))!
+const heard = async (w: Window) => (await w.send<{ played: string[] }>('sounds')).played.join(' ')
 const menu = (w: Window, name: string) => w.send(`menu ${name}`)
 
 const relay = spawn(new URL('../../zig-out/bin/quikk-node-test', import.meta.url).pathname, [join(dir, 'relay'), '0'], { stdio: ['pipe', 'pipe', 'ignore'] })
@@ -70,10 +71,26 @@ try {
   await b.type('buy my watches'); await b.key('insertNewline:')
   await until('Ben writes', () => a.sees('buy my watches'))
 
-  await a.click('Lounge'); await b.click('Lounge')
+  check('no sound for what is on screen', (await heard(a)) === '')
+  await a.send('focus off')
+  await b.type('still there?'); await b.key('insertNewline:')
+  await until('a message is heard from another window', async () => (await heard(a)) === 'message')
+  const handle = /Ana#\d{4}/.exec(await b.screen().then((s) => s.text))?.[0] ?? /#\d{4}/.exec((await a.screen()).text)![0].replace(/^/, 'Ana')
+  await new Promise((r) => setTimeout(r, 1500))
+  await b.type(`@${handle} hello`); await b.key('insertNewline:')
+  await until('a mention sounds different', async () => (await heard(a)) === 'mention')
+  await a.send('focus on'); await heard(b)
+  await a.click('Lounge'); await a.sees('')
+  check('joining voice is heard', (await heard(a)) === 'join')
+  await b.click('Lounge')
   await until('both are in voice', async () => (await a.has('Ben in voice, speaking')) && (await b.has('Ana in voice, speaking')))
+  check('and so is somebody else', (await heard(a)) === 'join')
+  await a.click('Mute'); await a.click('Unmute')
+  check('muting too', (await heard(a)) === 'mute unmute')
+  await heard(b)
   await a.click('Share your screen')
   await until('Ben can watch', () => b.has("Watch Ana's screen"))
+  check('both hear it begin', (await heard(a)) === 'share' && (await heard(b)) === 'share')
   check('and Ana can stop', (await a.has('Stop sharing')) && (await a.sees('Showing your screen')))
   await picture(b, '3b-voice')
   await b.click("Watch Ana's screen")
@@ -87,6 +104,7 @@ try {
   await a.click('Share your screen')
   await until('it can start again', () => b.has("Watch Ana's screen"))
   await b.click("Watch Ana's screen"); await b.click('Leave voice'); await a.click('Leave voice')
+  check('leaving is heard', (await heard(a)).endsWith('leave'))
   check('leaving ends it', !(await a.has('Stop sharing')))
   await a.click('general'); await b.click('general')
 

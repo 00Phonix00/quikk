@@ -201,14 +201,15 @@ pub fn see(_: Hash, w: u16, h: u16, data: []const u8) void {
     husk.redraw();
 }
 
-/// Draws the screen we watch as large as fits. False while there is nothing yet.
-pub fn draw(u: *kit.Ui, r: kit.Rect) bool {
+/// Draws the screen we watch as large as fits, and says where. Null while there is nothing yet.
+pub fn draw(u: *kit.Ui, r: kit.Rect) ?kit.Rect {
     eyes.lock();
     defer eyes.unlock();
-    if (picture.len == 0) return false;
+    if (picture.len == 0) return null;
     const w: f32 = @floatFromInt(picture_w);
     const h: f32 = @floatFromInt(picture_h);
     const s = @min(r.w / w, r.h / h);
-    u.c.picture(picture, picture_w, picture_h, .{ .x = r.x + (r.w - w * s) / 2, .y = r.y + (r.h - h * s) / 2, .w = w * s, .h = h * s }, 10, 255);
-    return true;
+    const box: kit.Rect = .{ .x = r.x + (r.w - w * s) / 2, .y = r.y + (r.h - h * s) / 2, .w = w * s, .h = h * s };
+    u.c.picture(picture, picture_w, picture_h, box, 10, 255);
+    return box;
 }

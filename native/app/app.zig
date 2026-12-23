@@ -10,6 +10,7 @@ const chat = @import("chat.zig");
 const dialogs = @import("dialogs.zig");
 const pages = @import("settings.zig");
 const sound = @import("sound.zig");
+pub const sounds = @import("sounds.zig");
 const menu = @import("menu.zig");
 const share = @import("share.zig");
 const pictures = @import("pictures.zig");
@@ -102,6 +103,7 @@ const Prefs = struct {
     name: []const u8 = "",
     bio: []const u8 = "",
     picture: []const u8 = "",
+    sounds: []const u8 = "normal",
     lastRead: std.json.ArrayHashMap(i64) = .{},
     opened: []const []const u8 = &.{},
     blocked: []const []const u8 = &.{},
@@ -113,6 +115,7 @@ pub fn start(n: *core.node.Node) void {
     if (std.json.parseFromSlice(Prefs, gpa, n.prefs, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })) |parsed| {
         const p = parsed.value; // kept for good
         light = std.mem.eql(u8, p.theme, "light");
+        sounds.volume = std.meta.stringToEnum(sounds.Volume, p.sounds) orelse .normal;
         if (core.chain.validName(p.name)) my_name = p.name;
         my_bio = p.bio;
         my_picture = p.picture;
@@ -130,7 +133,7 @@ fn save() void {
     for (opened.keys()) |k| ids.append(a, a.dupe(u8, &std.fmt.bytesToHex(k, .lower)) catch return) catch return;
     var no: std.ArrayList([]const u8) = .empty;
     for (models.blocked.keys()) |k| no.append(a, hexOf(k)) catch return;
-    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .picture = my_picture, .lastRead = .{ .map = last_read }, .opened = ids.items };
+    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .picture = my_picture, .sounds = @tagName(sounds.volume), .lastRead = .{ .map = last_read }, .opened = ids.items };
     _ = run("prefs", .{ .value = json(p) });
 }
 
@@ -154,6 +157,7 @@ pub fn draw(u: *Ui) void {
     _ = frame.reset(.{ .retain_with_limit = 256 << 10 });
     if (stale.swap(false, .acq_rel)) sync();
     share.settle();
+    sounds.settle();
     maybeAsk();
     if (theme_shown != light) {
         kit.useTheme(u, light);
@@ -191,6 +195,7 @@ pub fn closeDialog(u: *Ui) void {
 
 fn sync() void {
     model.sync(my_name, my_bio, my_picture);
+    sounds.listen();
     chat.forget();
     if (server) |s| if (model.space(s) == null) openHome();
     if (voice) |v| if (model.space(v.space)) |s| {
@@ -520,6 +525,12 @@ pub fn removePicture() void {
     save();
     sync();
 }
+/// Lets the person hear what they chose.
+pub fn setVolume(v: sounds.Volume) void {
+    sounds.volume = v;
+    save();
+    sounds.play(.message);
+}
 pub fn setLight(on: bool) void {
     light = on;
     save();
@@ -530,6 +541,7 @@ pub fn toggleMute() void {
     muted = !muted;
     if (!muted) deafened = false;
     tellSound();
+    sounds.play(if (muted) .mute else .unmute);
 }
 fn tellSound() void {
     sound.muted.store(muted, .monotonic);
@@ -573,4 +585,5 @@ pub fn toggleDeafen() void {
     deafened = !deafened;
     muted = deafened;
     tellSound();
+    sounds.play(if (muted) .mute else .unmute);
 }
