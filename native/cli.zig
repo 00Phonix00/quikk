@@ -23,6 +23,11 @@ fn hear(from: [32]u8, sound: []const u8) void {
     print(std.fmt.bufPrint(&buf, "{{\"type\":\"sound\",\"from\":\"{s}\",\"data\":\"{x}\"}}", .{ &core.sys.hex(from), sound }) catch return);
 }
 
+fn see(from: [32]u8, w: u16, h: u16, data: []const u8) void {
+    var buf: [256]u8 = undefined;
+    print(std.fmt.bufPrint(&buf, "{{\"type\":\"picture\",\"from\":\"{s}\",\"w\":{d},\"h\":{d},\"size\":{d},\"first\":{d}}}", .{ &core.sys.hex(from), w, h, data.len, data[0] }) catch return);
+}
+
 pub fn main(init: std.process.Init.Minimal) !void {
     const gpa = core.sys.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -32,7 +37,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         std.process.exit(2);
     }
     const port: ?u16 = if (args.len < 3) core.node.default_port else if (std.mem.eql(u8, args[2], "none")) null else try std.fmt.parseInt(u16, args[2], 10);
-    const node = try core.node.Node.start(.{ .dir = args[1], .port = port, .guests = 1000, .mail_limit = 4 << 30, .direct = port != null and args.len < 4, .relay = if (args.len < 4) true else null, .hear = hear, .emit = print });
+    const node = try core.node.Node.start(.{ .dir = args[1], .port = port, .guests = 1000, .mail_limit = 4 << 30, .direct = port != null and args.len < 4, .relay = if (args.len < 4) true else null, .hear = hear, .see = see, .emit = print });
 
     var line: std.ArrayList(u8) = .empty;
     var buf: [4096]u8 = undefined;
@@ -55,6 +60,26 @@ pub fn main(init: std.process.Init.Minimal) !void {
             if (std.mem.eql(u8, text[0..cut], "speak")) {
                 node.speak(rest);
                 print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            if (std.mem.eql(u8, text[0..cut], "share")) {
+                core.screen.share(node, std.mem.eql(u8, rest, "on"));
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            if (std.mem.eql(u8, text[0..cut], "watch")) {
+                core.screen.watch(node, core.sys.unhex(32, rest) catch null);
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            // Sends a made-up picture of so many bytes, if anybody is ready for it.
+            if (std.mem.eql(u8, text[0..cut], "show")) {
+                const size = try std.fmt.parseInt(usize, rest, 10);
+                const data = try a.allocator().alloc(u8, size);
+                const w = core.screen.watchers(node);
+                @memset(data, @intFromBool(w.whole));
+                if (w.ready > 0) core.screen.show(node, 640, 480, data, w.whole);
+                print(try std.fmt.allocPrint(a.allocator(), "{{\"type\":\"reply\",\"ok\":{{\"ready\":{d},\"all\":{d},\"whole\":{}}}}}", .{ w.ready, w.all, w.whole }));
                 continue;
             }
             if (node.call(a.allocator(), text[0..cut], if (rest.len > 0) rest else "{}")) |reply|

@@ -275,6 +275,8 @@ pub const Codec = struct {
     source: ?Planes = null,
     /// The picture before `source`, and how rough each square was sent.
     earlier: ?Planes = null,
+    /// Also send squares again that stand still but were sent rougher than now.
+    refine: bool = false,
     sent: []u8 = &.{},
     begun: bool = false,
 
@@ -501,7 +503,7 @@ pub const Codec = struct {
 
     fn choose(c: *const Codec, x: usize, y: usize, last: Move, q: u8) struct { Mode, Move } {
         const s = c.source.?;
-        const known = c.sent[y / big * (s.w / big) + x / big] <= q;
+        const known = !c.refine or c.sent[y / big * (s.w / big) + x / big] <= q;
         // Good enough to leave alone, in every colour.
         var worst: u32 = 0;
         var still = known;

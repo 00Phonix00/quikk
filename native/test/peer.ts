@@ -28,6 +28,7 @@ export interface Event { id: string; space: string; author: string; body: string
 export class Peer {
   events: Event[] = []
   sounds: { from: string; data: string; at: number }[] = []
+  pictures: { from: string; w: number; h: number; size: number; first: number }[] = []
   #child!: ChildProcess
   #replies: ((r: { ok?: unknown; error?: string }) => void)[] = []
   readonly dir: string
@@ -55,6 +56,7 @@ export class Peer {
         const m = JSON.parse(line)
         if (m.type === 'reply') this.#replies.shift()!(m)
         else if (m.type === 'event') this.events.push(m.event)
+        else if (m.type === 'picture') this.pictures.push(m)
         else if (m.type === 'sound') this.sounds.push({ ...m, data: Buffer.from(m.data, 'hex').toString(), at: Date.now() })
       }
     })
@@ -77,11 +79,13 @@ export class Peer {
     if (r.error) throw new Error(r.error)
     return r.ok as T
   }
-  speak = (sound: string) =>
-    new Promise<void>((done) => {
-      this.#replies.push(() => done())
-      this.#child.stdin!.write(`speak ${sound}\n`)
+  /** Commands that take plain text instead of JSON. */
+  plain = <T = any>(line: string) =>
+    new Promise<T>((done) => {
+      this.#replies.push((r) => done(r.ok as T))
+      this.#child.stdin!.write(`${line}\n`)
     })
+  speak = (sound: string) => this.plain(`speak ${sound}`)
   state = async () => {
     const s = await this.call<State>('state')
     this.lastPort = String(s.port)

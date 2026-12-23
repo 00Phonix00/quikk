@@ -47,7 +47,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "options", .module = options_module }},
     });
-    for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO" }) |f| husk.linkFramework(f, .{});
+    for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo" }) |f| husk.linkFramework(f, .{});
     husk.linkSystemLibrary("objc", .{});
 
     const app = b.addExecutable(.{ .name = "Quikk", .root_module = b.createModule(.{

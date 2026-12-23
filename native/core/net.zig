@@ -206,6 +206,9 @@ pub const Link = struct {
     wake: c.pthread_cond_t = .{},
     queue: std.ArrayList([]u8) = .empty,
     queued: usize = 0,
+    /// Goes out only while nothing else is waiting.
+    slow: std.ArrayList([]u8) = .empty,
+    slow_queued: usize = 0,
     closed: bool = false,
     writer: ?std.Thread = null,
 
@@ -253,6 +256,22 @@ pub const Link = struct {
         _ = pthread_cond_signal(&l.wake);
     }
 
+    /// Queues something that may wait behind everything sent with `send`.
+    pub fn sendSlow(l: *Link, message: []const u8) void {
+        l.lock.lock();
+        defer l.lock.unlock();
+        if (l.closed) return;
+        const copy = gpa.dupe(u8, message) catch return;
+        l.slow.append(gpa, copy) catch return gpa.free(copy);
+        l.slow_queued += copy.len;
+        _ = pthread_cond_signal(&l.wake);
+    }
+    pub fn slowBacklog(l: *Link) usize {
+        l.lock.lock();
+        defer l.lock.unlock();
+        return l.slow_queued;
+    }
+
     /// Bytes waiting to go out.
     pub fn backlog(l: *Link) usize {
         l.lock.lock();
@@ -279,15 +298,18 @@ pub const Link = struct {
         _ = c.close(l.fd);
         for (l.queue.items) |m| gpa.free(m);
         l.queue.deinit(gpa);
+        for (l.slow.items) |m| gpa.free(m);
+        l.slow.deinit(gpa);
     }
 
     fn write(l: *Link) void {
         while (true) {
             l.lock.lock();
-            while (l.queue.items.len == 0 and !l.closed) _ = c.pthread_cond_wait(&l.wake, &l.lock.raw);
+            while (l.queue.items.len + l.slow.items.len == 0 and !l.closed) _ = c.pthread_cond_wait(&l.wake, &l.lock.raw);
             if (l.closed) return l.lock.unlock();
-            const message = l.queue.orderedRemove(0);
-            l.queued -= message.len;
+            const first = l.queue.items.len > 0;
+            const message = (if (first) &l.queue else &l.slow).orderedRemove(0);
+            (if (first) &l.queued else &l.slow_queued).* -= message.len;
             l.lock.unlock();
             defer gpa.free(message);
             l.writeMessage(message) catch return l.close();

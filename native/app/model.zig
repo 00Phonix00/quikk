@@ -308,6 +308,8 @@ pub const Person = struct {
     /// How many people a certified name hides among; zero when it is not certified.
     crowd: u8 = 0,
     voice: ?core.node.Room = null,
+    /// Whether they show their screen.
+    sharing: bool = false,
 };
 
 pub const Model = struct {
@@ -435,8 +437,10 @@ pub const Model = struct {
             const who = get(m, a, p.link.session.peer);
             who.presence = std.meta.stringToEnum(Presence, p.status) orelse .online;
             if (p.voice) |v| who.voice = v;
+            who.sharing = p.sharing;
         };
         get(m, a, m.me).voice = n.voice;
+        get(m, a, m.me).sharing = n.sharing;
         m.hidden = !n.direct;
         m.offer = n.relay.offer;
         m.reach = n.relay.reach;

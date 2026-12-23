@@ -24,7 +24,7 @@ fn window() !void {
     const app = @import("app/app.zig");
     const data = env("QUIKK_DATA") orelse
         try std.fmt.allocPrint(gpa, "{s}/Library/Application Support/Quikk", .{env("HOME") orelse return error.NoHome});
-    const node = core.node.Node.start(.{ .dir = data, .emit = app.news, .hear = app.hear }) catch |e| {
+    const node = core.node.Node.start(.{ .dir = data, .emit = app.news, .hear = app.hear, .see = @import("app/share.zig").see }) catch |e| {
         std.log.err("could not start: {t}", .{e});
         std.process.exit(1);
     };

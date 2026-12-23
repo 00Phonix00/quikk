@@ -7,4 +7,5 @@ pub const relay = @import("relay.zig");
 pub const mail = @import("mail.zig");
 pub const rules = @import("rules.zig");
 pub const codec = @import("codec.zig");
+pub const screen = @import("screen.zig");
 pub const node = @import("node.zig");

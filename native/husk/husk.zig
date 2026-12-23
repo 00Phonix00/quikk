@@ -10,6 +10,7 @@ pub const testing = options.testing;
 pub const objc = @import("objc.zig");
 pub const canvas = @import("canvas.zig");
 pub const ui = @import("ui.zig");
+pub const capture = @import("capture.zig");
 const texts = @import("text.zig");
 const gpa = std.heap.c_allocator;
 const id = objc.id;
@@ -17,7 +18,7 @@ const msg = objc.msg;
 const str = objc.str;
 
 comptime {
-    if (builtin.os.tag != .macos or builtin.cpu.arch != .aarch64) @compileError("Husk only supports Macs with Apple silicon so far");
+    if (builtin.os.tag != .macos) @compileError("Husk only supports macOS so far");
 }
 
 pub const Options = struct {

@@ -9,6 +9,7 @@ const chat = @import("chat.zig");
 const dialogs = @import("dialogs.zig");
 const settings = @import("settings.zig");
 const menu = @import("menu.zig");
+const share = @import("share.zig");
 const Ui = kit.Ui;
 const Rect = kit.Rect;
 const id = kit.id;
@@ -222,9 +223,11 @@ fn userPanel(u: *Ui, r: Rect) void {
     if (app.voice) |v| {
         const ch = if (app.model.space(v.space)) |s| s.channel(v.name()) else null;
         const name = if (ch) |x| x.name else "";
-        if (u.button(id(.{"to-voice"}), "In voice", .{ .x = r.x + 4, .y = y + 4, .w = r.w - 50, .h = 42 }).clicked) app.openChannel(v.space, v.name());
-        _ = u.label(text(14, 700), "In voice", r.x + 12, y + 8, 17.5, 150, kit.c.online);
-        _ = u.label(text(13, 400), name, r.x + 12, y + 25.5, 16.25, r.w - 60, kit.c.muted);
+        if (u.button(id(.{"to-voice"}), "In voice", .{ .x = r.x + 4, .y = y + 4, .w = r.w - 84, .h = 42 }).clicked) app.openChannel(v.space, v.name());
+        const showing = share.sharing();
+        _ = u.label(text(14, 700), if (showing) "Showing your screen" else "In voice", r.x + 12, y + 8, 17.5, r.w - 94, kit.c.online);
+        _ = u.label(text(13, 400), name, r.x + 12, y + 25.5, 16.25, r.w - 94, kit.c.muted);
+        if (kit.iconButton(u, id(.{"screen"}), if (showing) "Stop sharing" else "Share your screen", if (showing) icons.monitor_x else icons.monitor_up, .{ .x = r.right() - 72, .y = y + 8, .w = 30, .h = 34 }, .{ .pressed = showing })) if (showing) share.stop() else share.start();
         if (kit.iconButton(u, id(.{"leave"}), "Leave voice", icons.phone_off, .{ .x = r.right() - 38, .y = y + 8, .w = 30, .h = 34 }, .{ .off = true })) app.leaveVoice();
         y += 50;
         u.c.rect(.{ .x = r.x, .y = y, .w = r.w, .h = 1 }, kit.c.line);
@@ -346,18 +349,43 @@ fn friends(u: *Ui, r: Rect) void {
 fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
     const joined = if (app.voice) |*v| v.eql(p) else false;
     kit.topBar(u, r, icons.volume_2, ch.name, if (joined) app.voiceNote() else "", 0);
-    const stage: Rect = .{ .x = r.x + 16, .y = r.y + 72, .w = r.w - 32, .h = r.h - 72 - @as(f32, if (joined) 16 else 70) };
+    var stage: Rect = .{ .x = r.x + 16, .y = r.y + 72, .w = r.w - 32, .h = r.h - 72 - @as(f32, if (joined) 16 else 70) };
     const people = app.inVoice(p);
+    // A screen takes the place, and the people line up below it.
+    var small = false;
+    if (joined) if (share.watching) |who| {
+        for (people) |x| {
+            if (same(x.id, who) and x.sharing) small = true;
+        }
+        if (!small) share.watch(null);
+    };
+    if (small) {
+        const strip = 116;
+        const screen: Rect = .{ .x = stage.x, .y = stage.y, .w = stage.w, .h = stage.h - strip - 12 };
+        const who = app.model.person(share.watching.?);
+        const hover = u.over(screen);
+        if (!share.draw(u, screen)) {
+            u.c.round(screen, 16, kit.c.rail);
+            const note = std.fmt.allocPrint(app.arena(), "Waiting for {s}'s screen", .{who.name}) catch "";
+            _ = u.label(kit.body, note, screen.x + (screen.w - u.t.width(kit.body, note)) / 2, screen.y + screen.h / 2 - 11, kit.line_height, screen.w, kit.c.muted);
+        }
+        const leave = "Stop watching";
+        const lw = kit.buttonWidth(u, leave);
+        if (hover or u.record) if (kit.button(u, id(.{"unwatch"}), leave, .{ .x = screen.x + (screen.w - lw) / 2, .y = screen.bottom() - 14 - kit.button_height, .w = lw, .h = kit.button_height }, .{})) share.watch(null);
+        stage.y = stage.bottom() - strip;
+        stage.h = strip;
+    }
     if (people.len == 0) {
         const note = "Nobody is here yet.";
         _ = u.label(kit.body, note, stage.x + (stage.w - u.t.width(kit.body, note)) / 2, stage.y + stage.h / 2 - 11, kit.line_height, stage.w, kit.c.muted);
     }
     // As many columns as fit, and tiles that share the height until they get too small.
     const n = @max(1, people.len);
-    const columns = std.math.clamp(@as(usize, @trunc((stage.w + 12) / 252)), 1, n);
+    const columns = std.math.clamp(@as(usize, @trunc((stage.w + 12) / @as(f32, if (small) 172 else 252))), 1, n);
     const rows: f32 = @floatFromInt((n + columns - 1) / columns);
-    const wide = (stage.w + 12) / @as(f32, @floatFromInt(columns)) - 12;
-    const high = @max(170, (stage.h + 12) / rows - 12);
+    const wide = if (small) @min(200, (stage.w + 12) / @as(f32, @floatFromInt(columns)) - 12) else (stage.w + 12) / @as(f32, @floatFromInt(columns)) - 12;
+    const high = if (small) stage.h else @max(170, (stage.h + 12) / rows - 12);
+    const face: f32 = if (small) 52 else 84;
     const content = rows * (high + 12) - 12;
     const key = id(.{"stage"});
     const top = stage.y - u.scroll(key, stage, content);
@@ -370,13 +398,23 @@ fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
         const b = u.button(k, std.fmt.allocPrint(app.arena(), "{s} in voice{s}", .{ who.name, if (talks) ", speaking" else "" }) catch "", box);
         u.c.round(box, 16, kit.c.raised);
         if (talks) u.c.border(box, @splat(16), 2, kit.c.online);
-        kit.avatar(u, who, box.x + box.w / 2 - 42, box.y + box.h / 2 - 42, 84, .{ .me = mine, .hover = b.hover, .key = k });
+        kit.avatar(u, who, box.x + (box.w - face) / 2, box.y + (box.h - face) / 2 - @as(f32, if (small) 12 else 0), face, .{ .me = mine, .hover = b.hover, .key = k });
         var x = box.x + 12;
         if (mine and app.muted) {
             kit.icon(u, icons.mic_off, x, box.bottom() - 30, 15, kit.c.text);
             x += 21;
         }
         _ = u.label(text(15, 650), who.name, x, box.bottom() - 33.75, kit.line_height, box.right() - x - 12, kit.c.text);
+        if (who.sharing) {
+            // Asks for the pictures, which are sent to nobody else.
+            const watch = "Watch screen";
+            const ww = kit.buttonWidth(u, watch);
+            kit.icon(u, icons.monitor_up, box.right() - 29, box.y + 12, 17, kit.c.accent_text);
+            if (joined and !mine and !small) if (kit.button(u, id(.{ "watch", &who.id }), watch, .{ .x = box.x + (box.w - ww) / 2, .y = box.y + box.h / 2 + 52, .w = ww, .h = kit.button_height }, .{ .name = std.fmt.allocPrint(app.arena(), "Watch {s}'s screen", .{who.name}) catch "" })) {
+                share.watch(who.id);
+                continue;
+            };
+        }
         if (u.asked(b.hover)) menu.open(u, .{ .person = who.id });
         if (b.clicked) app.popover = .{ .kind = .{ .profile = who.id }, .anchor = box };
     }

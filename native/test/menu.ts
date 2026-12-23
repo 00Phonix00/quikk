@@ -1,4 +1,5 @@
-// The menu behind the other mouse button, removing people, and profile pictures, in two windows.
+// The menu behind the other mouse button, removing people, profile pictures and shared screens,
+// in two windows.
 // First: zig build install node -Dtesting=true
 // Then: node native/test/menu.ts [folder for pictures]
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -68,6 +69,26 @@ try {
   await picture(b, '3-picture-in-chat')
   await b.type('buy my watches'); await b.key('insertNewline:')
   await until('Ben writes', () => a.sees('buy my watches'))
+
+  await a.click('Lounge'); await b.click('Lounge')
+  await until('both are in voice', async () => (await a.has('Ben in voice, speaking')) && (await b.has('Ana in voice, speaking')))
+  await a.click('Share your screen')
+  await until('Ben can watch', () => b.has("Watch Ana's screen"))
+  check('and Ana can stop', (await a.has('Stop sharing')) && (await a.sees('Showing your screen')))
+  await picture(b, '3b-voice')
+  await b.click("Watch Ana's screen")
+  await until('Ben watches', () => b.has('Stop watching'))
+  await until('and sees it', async () => !(await b.sees("Waiting for Ana's screen")))
+  await new Promise((r) => setTimeout(r, 700))
+  await picture(b, '3c-watching')
+  console.log(`    One picture of a shared screen takes ${(await b.send<{ ms: number }>('speed')).ms.toFixed(1)} ms. Memory: Ana ${a.memory().toFixed(0)} MB, Ben ${b.memory().toFixed(0)} MB`)
+  await a.click('Stop sharing')
+  await until('it ends for Ben too', async () => !(await b.has('Stop watching')) && !(await b.has("Watch Ana's screen")))
+  await a.click('Share your screen')
+  await until('it can start again', () => b.has("Watch Ana's screen"))
+  await b.click("Watch Ana's screen"); await b.click('Leave voice'); await a.click('Leave voice')
+  check('leaving ends it', !(await a.has('Stop sharing')))
+  await a.click('general'); await b.click('general')
 
   await menu(b, 'Profile of Ana')
   check('others can only block', (await b.has('Block')) && !(await b.has('Ban from server')))

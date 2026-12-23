@@ -9,6 +9,7 @@ const chain = @import("chain.zig");
 const relay = @import("relay.zig");
 const mail = @import("mail.zig");
 const rules = @import("rules.zig");
+const screen = @import("screen.zig");
 const Ed25519 = std.crypto.sign.Ed25519;
 const X25519 = std.crypto.dh.X25519;
 const Blake3 = std.crypto.hash.Blake3;
@@ -278,6 +279,15 @@ pub const Peer = struct {
     port: u16 = 0,
     ready: bool = false,
     voice: ?Room = null,
+    /// They show their screen, and whether we asked to see it.
+    sharing: bool = false,
+    watched: bool = false,
+    /// What came of a picture so far.
+    picture: std.ArrayList(u8) = .empty,
+    /// They see ours, whether they skipped a picture, and how many are on their way.
+    watching: bool = false,
+    missed: bool = false,
+    unseen: u32 = 0,
     /// Boxes they want to hear about.
     boxes: std.AutoHashMapUnmanaged(Hash, void) = .empty,
     /// What we asked them to watch.
@@ -332,6 +342,8 @@ pub const Wire = struct {
     /// From somebody who wants earlier addresses of theirs forgotten.
     hidden: bool = false,
     relay: bool = false,
+    /// Whether the sender shows their screen, or wants to see ours.
+    screen: bool = false,
 };
 
 const PersonAddress = struct { id: []const u8, addresses: []const []const u8, relays: []const []const u8 = &.{} };
@@ -377,6 +389,8 @@ pub const Options = struct {
     only_relay: bool = false,
     /// Receives what others say in the voice channel we are in. Called from any thread.
     hear: ?*const fn (from: Hash, sound: []const u8) void = null,
+    /// Receives pictures of the screen we watch. Called from any thread.
+    see: ?screen.See = null,
     /// Receives a JSON text for every change. Called from any thread; must not block.
     emit: *const fn (json: []const u8) void,
 };
@@ -387,6 +401,10 @@ pub const Node = struct {
     emitFn: *const fn (json: []const u8) void,
     hearFn: ?*const fn (from: Hash, sound: []const u8) void = null,
     voice: ?Room = null,
+    seeFn: ?screen.See = null,
+    /// Whether we show our screen, and whose we want to see.
+    sharing: bool = false,
+    watched: ?Hash = null,
     seed: Hash,
     me: noise.Identity,
     ring_key: ring.Key,
@@ -440,6 +458,7 @@ pub const Node = struct {
             .dir = try gpa.dupe(u8, o.dir),
             .emitFn = o.emit,
             .hearFn = o.hear,
+            .seeFn = o.see,
             .seed = seed,
             .me = try .fromSeed(seed),
             .ring_key = try .fromSeed(noise.derive(seed, "quikk/seed/ring/v1")),
@@ -862,7 +881,7 @@ pub const Node = struct {
     pub fn sendVoice(n: *Node, p: *Peer) void {
         const v = n.voice orelse return send(p, .{ .t = "voice" });
         // Others only learn that we are not anywhere they know.
-        if (p.shares(v.space)) send(p, .{ .t = "voice", .space = &sys.hex(v.space), .item = v.channel() }) else send(p, .{ .t = "voice" });
+        if (p.shares(v.space)) send(p, .{ .t = "voice", .space = &sys.hex(v.space), .item = v.channel(), .screen = n.sharing }) else send(p, .{ .t = "voice" });
     }
 
     /// Sends a piece of sound to everybody in the same voice channel.
@@ -1401,6 +1420,7 @@ pub const Node = struct {
             p.relays.deinit(gpa);
             p.link.deinit();
             p.tags.deinit(gpa);
+            p.picture.deinit(gpa);
             p.shared.deinit(gpa);
             if (p.candidate) |*c| c.deinit();
             if (p.ready) gpa.free(p.status);
@@ -1491,6 +1511,7 @@ pub const Node = struct {
         const a = arena.allocator();
         if (text.len > 0 and text[0] == relay.data_mark) return if (p.ready) relay.data(n, p, text) else error.ExpectedHello;
         if (text.len > 0 and text[0] == sound_mark) return n.listen(p, text[1..]);
+        if (text.len > 0 and text[0] == screen.mark) return screen.take(n, p, text);
         const w = try std.json.parseFromSliceLeaky(Wire, a, text, .{ .ignore_unknown_fields = true });
         if (!p.ready and !eql(w.t, "hello")) return error.ExpectedHello;
         if (eql(w.t, "blocks")) return n.receiveBlocks(p, w, a);
@@ -1556,7 +1577,16 @@ pub const Node = struct {
             n.emitState();
         } else if (eql(w.t, "voice")) {
             p.voice = if (w.item.len > 0) try Room.init(try sys.unhex(32, w.space), w.item) else null;
+            p.sharing = w.screen and p.voice != null;
+            screen.ask(n, p);
             n.emitState();
+        } else if (eql(w.t, "watch")) {
+            // A first picture has to stand by itself.
+            p.missed = true;
+            p.unseen = 0;
+            p.watching = w.screen and n.sharing;
+        } else if (eql(w.t, "seen")) {
+            p.unseen -|= 1;
         } else if (eql(w.t, "have")) {
             const space = try sys.unhex(32, w.space);
             // They may have matched a space a moment before we did.
@@ -1760,7 +1790,10 @@ pub const Node = struct {
         }
         if (eql(cmd, "voice")) { // the channel to be in, or none
             n.voice = if (x.id.len > 0) try Room.init(try sys.unhex(32, x.space), x.id) else null;
-            for (n.peers.items) |p| if (p.ready and !p.network) n.sendVoice(p);
+            for (n.peers.items) |p| if (p.ready and !p.network) {
+                n.sendVoice(p);
+                screen.ask(n, p);
+            };
             n.emitState();
             return "{}";
         }

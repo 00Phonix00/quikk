@@ -9,6 +9,7 @@ pub const Imp = *const anyopaque;
 extern "c" fn objc_getClass(name: [*:0]const u8) ?Class;
 extern "c" fn sel_registerName(name: [*:0]const u8) SEL;
 extern "c" fn objc_msgSend() void;
+extern "c" fn objc_msgSend_stret() void;
 extern "c" fn objc_allocateClassPair(super: ?Class, name: [*:0]const u8, extra: usize) ?Class;
 extern "c" fn objc_registerClassPair(class: Class) void;
 extern "c" fn class_addMethod(class: Class, sel: SEL, imp: Imp, types: [*:0]const u8) bool;
@@ -22,7 +23,8 @@ pub fn class(name: [:0]const u8) id {
 /// Sends a message. Arguments need exact C types, so wrap numbers in `@as`.
 pub fn msg(comptime R: type, to: id, sel: [:0]const u8, a: anytype) R {
     const s = sel_registerName(sel.ptr);
-    const f = &objc_msgSend;
+    // Larger results come back in memory, which this processor does through another door.
+    const f = if (comptime @import("builtin").cpu.arch == .x86_64 and @typeInfo(R) == .@"struct" and @sizeOf(R) > 16) &objc_msgSend_stret else &objc_msgSend;
     const T = @TypeOf(a);
     return switch (a.len) {
         0 => @as(*const fn (id, SEL) callconv(.c) R, @ptrCast(f))(to, s),

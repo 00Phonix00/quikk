@@ -11,6 +11,7 @@ const dialogs = @import("dialogs.zig");
 const pages = @import("settings.zig");
 const sound = @import("sound.zig");
 const menu = @import("menu.zig");
+const share = @import("share.zig");
 const pictures = @import("pictures.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
@@ -152,6 +153,7 @@ pub fn setRelaying(on: bool) void {
 pub fn draw(u: *Ui) void {
     _ = frame.reset(.{ .retain_with_limit = 256 << 10 });
     if (stale.swap(false, .acq_rel)) sync();
+    share.settle();
     maybeAsk();
     if (theme_shown != light) {
         kit.useTheme(u, light);
@@ -544,6 +546,7 @@ pub fn leaveVoice() void {
     _ = run("voice", .{ .id = "" });
     sound.stop();
     voice = null;
+    share.settle();
 }
 fn sendSound(packet: []const u8) void {
     node.speak(packet);
