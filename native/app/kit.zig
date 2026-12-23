@@ -175,6 +175,13 @@ var blink_key: u64 = 0;
 var blink_from: i64 = 0;
 
 pub fn avatar(u: *Ui, p: Person, x: f32, y: f32, size: f32, o: AvatarOptions) void {
+    if (p.picture) |shown| {
+        const px = size * u.c.scale;
+        const level: usize = if (px > 90) 0 else if (px > 45) 1 else 2;
+        const s = @as(usize, 128) >> @intCast(level);
+        u.c.picture(shown.levels[level], s, s, .{ .x = x, .y = y, .w = size, .h = size }, size * 0.32, if (o.dim) 130 else 255);
+        return statusDot(u, p, x, y, size, o);
+    }
     const face = faceFor(p.id);
     const tile, const ink = if (o.me) .{ c.accent, c.ink } else switch (face[0]) {
         .light => .{ hex(0xe6e6ea), hex(0x141417) },
@@ -226,6 +233,10 @@ pub fn avatar(u: *Ui, p: Person, x: f32, y: f32, size: f32, o: AvatarOptions) vo
         .smirk => draw.line("M15 27q6 2.5 11-2.5"),
         .oh => draw.shape("M17 27a3 3.4 0 1 0 6 0a3 3.4 0 1 0 -6 0z"),
     }
+    statusDot(u, p, x, y, size, o);
+}
+
+fn statusDot(u: *Ui, p: Person, x: f32, y: f32, size: f32, o: AvatarOptions) void {
     if (o.under) |ring| {
         const d = @max(11, size * 0.32);
         const r: Rect = .{ .x = x + size + 3 - d, .y = y + size + 3 - d, .w = d, .h = d };

@@ -137,6 +137,16 @@ fn profile(u: *Ui, p: *Page) void {
     const me = app.me();
     const locked = lockedName();
     var submit = false;
+    heading(u, p, "Picture");
+    kit.avatar(u, me, p.x, p.y, 72, .{ .me = true });
+    const pick = if (me.picture == null) "Choose picture" else "Change picture";
+    const pw = kit.buttonWidth(u, pick);
+    const by = p.y + (72.0 - kit.button_height) / 2.0;
+    if (kit.button(u, id(.{"pick"}), pick, .{ .x = p.x + 90, .y = by, .w = pw, .h = kit.button_height }, .{})) problem = app.choosePicture() orelse "";
+    if (me.picture != null and kit.button(u, id(.{"unpick"}), "Remove", .{ .x = p.x + 98 + pw, .y = by, .w = kit.buttonWidth(u, "Remove"), .h = kit.button_height }, .{ .name = "Remove picture" })) app.removePicture();
+    p.y += 72 + 8;
+    say(u, p, if (problem.len > 0) problem else "Everybody you talk to sees it. Without one, you have a face of your own.", if (problem.len > 0) kit.c.danger else kit.c.muted);
+    p.y += 20;
     heading(u, p, "Username");
     const box: Rect = .{ .x = p.x, .y = p.y, .w = p.w, .h = kit.input_height };
     if (locked) {

@@ -11,6 +11,7 @@ const dialogs = @import("dialogs.zig");
 const pages = @import("settings.zig");
 const sound = @import("sound.zig");
 const menu = @import("menu.zig");
+const pictures = @import("pictures.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
 const Buffer = kit.Buffer;
@@ -88,6 +89,7 @@ var drafts: std.StringHashMapUnmanaged(*Buffer) = .empty;
 
 pub var my_name: []const u8 = "";
 pub var my_bio: []const u8 = "";
+pub var my_picture: []const u8 = "";
 pub var light = false;
 var last_read: std.StringArrayHashMapUnmanaged(i64) = .empty;
 var opened: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
@@ -98,6 +100,7 @@ const Prefs = struct {
     theme: []const u8 = "dark",
     name: []const u8 = "",
     bio: []const u8 = "",
+    picture: []const u8 = "",
     lastRead: std.json.ArrayHashMap(i64) = .{},
     opened: []const []const u8 = &.{},
     blocked: []const []const u8 = &.{},
@@ -111,6 +114,7 @@ pub fn start(n: *core.node.Node) void {
         light = std.mem.eql(u8, p.theme, "light");
         if (core.chain.validName(p.name)) my_name = p.name;
         my_bio = p.bio;
+        my_picture = p.picture;
         last_read = p.lastRead.map;
         for (p.opened) |x| opened.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
         for (p.blocked) |x| models.blocked.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
@@ -125,7 +129,7 @@ fn save() void {
     for (opened.keys()) |k| ids.append(a, a.dupe(u8, &std.fmt.bytesToHex(k, .lower)) catch return) catch return;
     var no: std.ArrayList([]const u8) = .empty;
     for (models.blocked.keys()) |k| no.append(a, hexOf(k)) catch return;
-    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .lastRead = .{ .map = last_read }, .opened = ids.items };
+    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .picture = my_picture, .lastRead = .{ .map = last_read }, .opened = ids.items };
     _ = run("prefs", .{ .value = json(p) });
 }
 
@@ -184,7 +188,7 @@ pub fn closeDialog(u: *Ui) void {
 }
 
 fn sync() void {
-    model.sync(my_name, my_bio);
+    model.sync(my_name, my_bio, my_picture);
     chat.forget();
     if (server) |s| if (model.space(s) == null) openHome();
     if (voice) |v| if (model.space(v.space)) |s| {
@@ -195,8 +199,8 @@ fn sync() void {
         if (s.outside) continue;
         const known = s.profiles.get(model.me);
         const back = if (s.gone.get(model.me)) |x| known != null and known.?.at <= x.at else false;
-        if (known == null or back or !std.mem.eql(u8, known.?.name, my_name) or !std.mem.eql(u8, known.?.bio, my_bio))
-            _ = post(s.id, .{ .t = "profile", .name = my_name, .bio = my_bio });
+        if (known == null or back or !std.mem.eql(u8, known.?.name, my_name) or !std.mem.eql(u8, known.?.bio, my_bio) or !std.mem.eql(u8, known.?.picture, my_picture))
+            _ = post(s.id, .{ .t = "profile", .name = my_name, .bio = my_bio, .picture = if (my_picture.len > 0) @as(?[]const u8, my_picture) else null });
     };
     // A server that just finished loading opens on its first channel.
     if (server != null and place == null) {
@@ -497,6 +501,20 @@ pub fn invite(space: ?Hash) []const u8 {
 pub fn setProfile(name: []const u8, bio: []const u8) void {
     my_name = gpa.dupe(u8, name) catch return;
     my_bio = gpa.dupe(u8, bio) catch return;
+    save();
+    sync();
+}
+/// Asks for a picture and uses it. Returns what went wrong, if anything did.
+pub fn choosePicture() ?[]const u8 {
+    const px = (husk.pickPicture(pictures.side) catch return "Quikk can't read that picture. Try a PNG or JPEG.") orelse return null;
+    defer gpa.free(px);
+    my_picture = pictures.pack(px) catch return "Quikk can't read that picture. Try a PNG or JPEG.";
+    save();
+    sync();
+    return null;
+}
+pub fn removePicture() void {
+    my_picture = "";
     save();
     sync();
 }

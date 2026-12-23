@@ -47,7 +47,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "options", .module = options_module }},
     });
-    for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox" }) |f| husk.linkFramework(f, .{});
+    for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO" }) |f| husk.linkFramework(f, .{});
     husk.linkSystemLibrary("objc", .{});
 
     const app = b.addExecutable(.{ .name = "Quikk", .root_module = b.createModule(.{
@@ -98,7 +98,7 @@ pub fn build(b: *std.Build) void {
         }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
-    for ([_][]const u8{ "model", "markdown", "sound" }) |name| {
+    for ([_][]const u8{ "model", "markdown", "sound", "pictures" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/app/{s}.zig", .{name})),
             .target = target,

@@ -299,6 +299,60 @@ pub const Canvas = struct {
         }
     }
 
+    /// A picture made to fit a box with round corners.
+    pub fn picture(c: *Canvas, src: []const u32, sw: usize, sh: usize, r: Rect, radius: f32, opacity: u8) void {
+        const b = c.box(r);
+        const k = cut(c.paintable(), b);
+        if (k.x1 <= k.x0 or k.y1 <= k.y0 or sw == 0 or sh == 0) return;
+        const rad = c.devRadii(b, @splat(radius));
+        const edge: i32 = @intFromFloat(@ceil(rad[0]));
+        // In 1/65536 of a pixel.
+        const step_x: i64 = @divTrunc(@as(i64, @intCast(sw)) << 16, b.x1 - b.x0);
+        const step_y: i64 = @divTrunc(@as(i64, @intCast(sh)) << 16, b.y1 - b.y0);
+        const last_x: i64 = @as(i64, @intCast(sw - 1)) << 16;
+        const last_y: i64 = @as(i64, @intCast(sh - 1)) << 16;
+        const shrink = step_x > 5 << 14;
+        var y = k.y0;
+        while (y < k.y1) : (y += 1) {
+            const sy = std.math.clamp((y - b.y0) * step_y + @divTrunc(step_y, 2) - 32768, 0, last_y);
+            const plain_row = y >= b.y0 + edge and y < b.y1 - edge;
+            for (c.row(y, k.x0, k.x1), 0..) |*p, i| {
+                const x = k.x0 + @as(i32, @intCast(i));
+                const sx = (x - b.x0) * step_x + @divTrunc(step_x, 2) - 32768;
+                var v = between(src, sw, sh, std.math.clamp(sx, 0, last_x), sy);
+                if (shrink) {
+                    // Twice as many looks, so thin lines do not vanish.
+                    const q = @divTrunc(step_x, 4);
+                    const qy = @divTrunc(step_y, 4);
+                    v = mean(
+                        mean(between(src, sw, sh, std.math.clamp(sx - q, 0, last_x), @max(0, sy - qy)), between(src, sw, sh, std.math.clamp(sx + q, 0, last_x), @max(0, sy - qy))),
+                        mean(between(src, sw, sh, std.math.clamp(sx - q, 0, last_x), @min(last_y, sy + qy)), between(src, sw, sh, std.math.clamp(sx + q, 0, last_x), @min(last_y, sy + qy))),
+                    );
+                }
+                const color: Color = .{ .r = @truncate(v >> 16), .g = @truncate(v >> 8), .b = @truncate(v), .a = opacity };
+                if (plain_row or (x >= b.x0 + edge and x < b.x1 - edge)) blend(p, color, 255) else blend(p, color, @intFromFloat(inside(b, rad, x, y) * 255));
+            }
+        }
+    }
+    fn mean(a: u32, b: u32) u32 {
+        return (a & b) + ((a ^ b) >> 1 & 0x7f7f7f7f);
+    }
+    fn between(src: []const u32, sw: usize, sh: usize, sx: i64, sy: i64) u32 {
+        const x: usize = @intCast(sx >> 16);
+        const y: usize = @intCast(sy >> 16);
+        const fx: u32 = @intCast(sx >> 8 & 255);
+        const fy: u32 = @intCast(sy >> 8 & 255);
+        const x2 = @min(x + 1, sw - 1);
+        const y2 = @min(y + 1, sh - 1);
+        const top = mix(src[y * sw + x], src[y * sw + x2], fx);
+        return mix(top, mix(src[y2 * sw + x], src[y2 * sw + x2], fx), fy);
+    }
+    fn mix(a: u32, b: u32, t: u32) u32 {
+        const rb = ((a & 0xff00ff) * (256 - t) + (b & 0xff00ff) * t) >> 8 & 0xff00ff;
+        const g = ((a >> 8 & 0xff) * (256 - t) + (b >> 8 & 0xff) * t) & 0xff00;
+        return 0xff000000 | rb | g;
+    }
+
     /// Premultiplied colour pixels, for emoji.
     pub fn image(c: *Canvas, src: []const u32, w: u32, h: u32, x: i32, y: i32, opacity: u8) void {
         const b: Clip = .{ .x0 = x, .y0 = y, .x1 = x + @as(i32, @intCast(w)), .y1 = y + @as(i32, @intCast(h)) };

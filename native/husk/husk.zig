@@ -223,6 +223,52 @@ pub fn openLink(link: []const u8) void {
     if (url != null) _ = msg(bool, msg(id, objc.class("NSWorkspace"), "sharedWorkspace", .{}), "openURL:", .{url});
 }
 
+/// Lets the person choose a picture of their own, and gives its middle as a square.
+/// Returns null when they change their mind.
+pub fn pickPicture(comptime side: usize) error{Unreadable}!?[]const u32 {
+    const pool = objc.objc_autoreleasePoolPush();
+    defer objc.objc_autoreleasePoolPop(pool);
+    const url = if (options.testing) msg(id, objc.class("NSURL"), "fileURLWithPath:", .{str(test_pick)}) else blk: {
+        const panel = msg(id, objc.class("NSOpenPanel"), "openPanel", .{});
+        msg(void, panel, "setAllowedFileTypes:", .{msg(id, objc.class("NSArray"), "arrayWithObject:", .{str("public.image")})});
+        if (msg(isize, panel, "runModal", .{}) != 1) return null;
+        break :blk msg(id, panel, "URL", .{});
+    };
+    const source = CGImageSourceCreateWithURL(url, null) orelse return error.Unreadable;
+    defer CFRelease(source);
+    const how = msg(id, objc.class("NSMutableDictionary"), "dictionary", .{});
+    const yes_ = msg(id, objc.class("NSNumber"), "numberWithBool:", .{true});
+    msg(void, how, "setObject:forKey:", .{ yes_, kCGImageSourceCreateThumbnailFromImageAlways });
+    msg(void, how, "setObject:forKey:", .{ yes_, kCGImageSourceCreateThumbnailWithTransform });
+    msg(void, how, "setObject:forKey:", .{ msg(id, objc.class("NSNumber"), "numberWithInt:", .{@as(c_int, side * 8)}), kCGImageSourceThumbnailMaxPixelSize });
+    const image = CGImageSourceCreateThumbnailAtIndex(source, 0, how) orelse return error.Unreadable;
+    defer CFRelease(image);
+    const w: f64 = @floatFromInt(CGImageGetWidth(image));
+    const h: f64 = @floatFromInt(CGImageGetHeight(image));
+    const out = gpa.alloc(u32, side * side) catch return error.Unreadable;
+    // What shows through where a picture is transparent.
+    @memset(out, 0xff1b1b20);
+    const space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    defer CFRelease(space);
+    const ctx = CGBitmapContextCreate(out.ptr, side, side, 8, side * 4, space, 2 | 2 << 12) orelse return error.Unreadable;
+    defer CFRelease(ctx);
+    CGContextSetInterpolationQuality(ctx, 3);
+    const s: f64 = side / @min(w, h);
+    CGContextDrawImage(ctx, .{ .x = (side - w * s) / 2, .y = (side - h * s) / 2, .w = w * s, .h = h * s }, image);
+    return out;
+}
+var test_pick: []const u8 = "";
+extern "c" fn CGImageSourceCreateWithURL(url: id, how: id) id;
+extern "c" fn CGImageSourceCreateThumbnailAtIndex(s: id, i: usize, how: id) id;
+extern "c" const kCGImageSourceCreateThumbnailFromImageAlways: id;
+extern "c" const kCGImageSourceCreateThumbnailWithTransform: id;
+extern "c" const kCGImageSourceThumbnailMaxPixelSize: id;
+extern "c" fn CGImageGetWidth(i: id) usize;
+extern "c" fn CGImageGetHeight(i: id) usize;
+extern "c" fn CGBitmapContextCreate(data: ?*anyopaque, w: usize, h: usize, bits: usize, stride: usize, space: id, info: u32) id;
+extern "c" fn CGContextSetInterpolationQuality(ctx: id, q: c_int) void;
+extern "c" fn CGContextDrawImage(ctx: id, r: Rect, image: id) void;
+
 /// Matches the title bar to the page.
 pub fn setTheme(is_light: bool, bar: ui.Color) void {
     if (window == null) return;
@@ -572,6 +618,8 @@ fn testLine(text: []const u8) void {
         state.mx = std.fmt.parseFloat(f32, it.first()) catch 0;
         state.my = std.fmt.parseFloat(f32, it.rest()) catch 0;
         present();
+    } else if (eq(u8, cmd, "pick")) {
+        test_pick = gpa.dupe(u8, arg) catch "";
     } else if (eq(u8, cmd, "type")) {
         if (state.input == null) return answer(.{ .@"error" = "no field has focus" });
         state.insert(arg, null, false);

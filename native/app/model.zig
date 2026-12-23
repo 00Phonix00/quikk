@@ -4,6 +4,7 @@
 const std = @import("std");
 const core = @import("core");
 const chain = core.chain;
+const pictures = @import("pictures.zig");
 const Node = core.node.Node;
 const gpa = std.heap.c_allocator;
 pub const Hash = [32]u8;
@@ -24,6 +25,7 @@ pub const Body = struct {
     category: []const u8 = "",
     kind: enum { text, voice } = .text,
     bio: []const u8 = "",
+    picture: []const u8 = "",
     text: []const u8 = "",
     channel: []const u8 = "",
     reply: ?Hash = null,
@@ -39,6 +41,7 @@ const Raw = struct {
     category: []const u8 = "",
     kind: []const u8 = "text",
     bio: []const u8 = "",
+    picture: []const u8 = "",
     text: []const u8 = "",
     channel: []const u8 = "",
     reply: ?[]const u8 = null,
@@ -63,7 +66,7 @@ fn isText(s: []const u8, min: usize, max: usize, lines: bool) bool {
 pub fn readBody(a: std.mem.Allocator, json: []const u8) ?Body {
     const r = std.json.parseFromSliceLeaky(Raw, a, json, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
     const t = std.meta.stringToEnum(@FieldType(Body, "t"), r.t) orelse return null;
-    var b: Body = .{ .t = t, .id = r.id, .name = r.name, .category = r.category, .bio = r.bio, .text = r.text, .channel = r.channel, .emoji = r.emoji, .on = r.on };
+    var b: Body = .{ .t = t, .id = r.id, .name = r.name, .category = r.category, .bio = r.bio, .picture = if (r.picture.len <= pictures.max_text) r.picture else "", .text = r.text, .channel = r.channel, .emoji = r.emoji, .on = r.on };
     if (r.target) |x| b.target = core.sys.unhex(32, x) catch return null;
     if (r.reply) |x| b.reply = core.sys.unhex(32, x) catch return null;
     const ok = switch (t) {
@@ -108,7 +111,7 @@ pub const Message = struct {
 pub const Channel = struct { id: []const u8, name: []const u8, voice: bool, messages: []*Message = &.{} };
 pub const Category = struct { id: []const u8, name: []const u8, channels: std.ArrayList(*Channel) = .empty };
 pub const Gone = core.rules.Gone;
-pub const Profile = struct { name: []const u8, bio: []const u8, at: i64 };
+pub const Profile = struct { name: []const u8, bio: []const u8, picture: []const u8, at: i64 };
 
 /// People whose messages we do not want to see.
 pub var blocked: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
@@ -199,7 +202,7 @@ pub const Space = struct {
                 .server => if (same(e.author, s.owner.?)) {
                     s.name = b.name;
                 },
-                .profile => try s.profiles.put(a, e.author, .{ .name = b.name, .bio = b.bio, .at = e.at }),
+                .profile => try s.profiles.put(a, e.author, .{ .name = b.name, .bio = b.bio, .picture = b.picture, .at = e.at }),
                 .channel => if (s.channel(b.id) == null) for (s.categories.items) |*c| if (eql(c.id, b.category)) {
                     const ch = try a.create(Channel);
                     ch.* = .{ .id = b.id, .name = b.name, .voice = b.kind == .voice };
@@ -300,6 +303,7 @@ pub const Person = struct {
     name: []const u8 = "New person",
     tag: [4]u8 = undefined,
     bio: []const u8 = "",
+    picture: ?*const pictures.Picture = null,
     presence: Presence = .offline,
     /// How many people a certified name hides among; zero when it is not certified.
     crowd: u8 = 0,
@@ -357,7 +361,7 @@ pub const Model = struct {
     }
 
     /// Takes in whatever changed in the node.
-    pub fn sync(m: *Model, my_name: []const u8, my_bio: []const u8) void {
+    pub fn sync(m: *Model, my_name: []const u8, my_bio: []const u8, my_picture: []const u8) void {
         const n = m.node;
         n.lock.lock();
         defer n.lock.unlock();
@@ -367,6 +371,8 @@ pub const Model = struct {
             const mine = gpa.create(Space) catch return;
             mine.* = .{ .id = s.id, .peer = s.peer, .given_name = gpa.dupe(u8, s.name) catch return };
             m.spaces.append(gpa, mine) catch return;
+            // A server we left and came back to: what we have of it is not news.
+            for (n.events.items[0..m.seen]) |e| if (same(e.space, s.id)) mine.add(e.id, e.author, e.at, e.body);
         };
         // Servers we left.
         var k: usize = 0;
@@ -398,6 +404,7 @@ pub const Model = struct {
         for (m.spaces.items) |s| if (s.stale) s.build();
 
         m.people = .empty;
+        pictures.tidy();
         var newest: std.AutoHashMapUnmanaged(Hash, i64) = .empty;
         const get = struct {
             fn get(model: *Model, al: std.mem.Allocator, id: Hash) *Person {
@@ -416,11 +423,13 @@ pub const Model = struct {
                 const who = get(m, a, id);
                 who.name = p.name;
                 who.bio = p.bio;
+                who.picture = if (blocked.contains(id)) null else pictures.get(p.picture);
             }
         }
         const me = get(m, a, m.me);
         me.name = if (my_name.len > 0) a.dupe(u8, my_name) catch "" else "You";
         me.bio = a.dupe(u8, my_bio) catch "";
+        me.picture = pictures.get(my_picture);
         me.presence = std.meta.stringToEnum(Presence, n.status) orelse .online;
         for (n.peers.items) |p| if (p.ready and p.shared.items.len > 0) {
             const who = get(m, a, p.link.session.peer);
