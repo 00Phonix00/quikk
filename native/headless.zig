@@ -27,7 +27,7 @@ const help =
 fn print(comptime format: []const u8, args: anytype) void {
     var buf: [2048]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, format ++ "\n", args) catch return;
-    _ = std.c.write(1, text.ptr, text.len);
+    sys.output(text);
 }
 fn fail(comptime format: []const u8, args: anytype) noreturn {
     print(format, args);
@@ -43,12 +43,13 @@ pub fn wanted(args: []const [:0]const u8) bool {
     return false;
 }
 
-fn env(name: [*:0]const u8) ?[]const u8 {
-    const x = std.mem.span(std.c.getenv(name) orelse return null);
+fn env(name: []const u8) ?[]const u8 {
+    const x = sys.env(name) orelse return null;
     return if (x.len > 0) x else null;
 }
 
 fn dataFolder() ![]const u8 {
+    if (builtin.os.tag == .windows) if (env("LOCALAPPDATA")) |x| return std.fmt.allocPrint(gpa, "{s}/Quikk Relay", .{x});
     if (builtin.os.tag != .macos) if (env("XDG_DATA_HOME")) |x| return std.fmt.allocPrint(gpa, "{s}/quikk", .{x});
     const home = env("HOME") orelse fail("Say where to keep files with --data <folder>.", .{});
     return std.fmt.allocPrint(gpa, "{s}/{s}", .{ home, if (builtin.os.tag == .macos) "Library/Application Support/Quikk Relay" else ".local/share/quikk" });
@@ -89,15 +90,17 @@ pub fn run(args: []const [:0]const u8) !void {
     }
     const folder = data orelse try dataFolder();
     // The folders above it may not exist on a fresh server.
-    for (folder[1..], 1..) |ch, at| if (ch == '/') sys.makeParent(folder[0..at]);
+    sys.makeParents(folder);
     const node = core.node.Node.start(.{ .dir = folder, .port = port, .guests = 1000, .mail_limit = storage << 20, .direct = true, .relay = true, .only_relay = true, .emit = quiet }) catch |e| switch (e) {
         error.PortInUse => fail("Port {d} is already in use. Choose another with --port.", .{port}),
         else => fail("Could not start with files in {s} ({t}). Another copy may be running.", .{ folder, e }),
     };
     // In a container, nothing stops the first process unless it asks for it.
-    const action: std.c.Sigaction = .{ .handler = .{ .handler = stop }, .mask = std.mem.zeroes(std.c.sigset_t), .flags = 0 };
-    _ = std.c.sigaction(.TERM, &action, null);
-    _ = std.c.sigaction(.INT, &action, null);
+    if (builtin.os.tag != .windows) {
+        const action: std.c.Sigaction = .{ .handler = .{ .handler = stop }, .mask = std.mem.zeroes(std.c.sigset_t), .flags = 0 };
+        _ = std.c.sigaction(.TERM, &action, null);
+        _ = std.c.sigaction(.INT, &action, null);
+    }
     print("Quikk relay started on port {d}. Its files are in {s}.", .{ node.port, folder });
     for (relays.items) |x| {
         const json = try std.json.Stringify.valueAlloc(gpa, .{ .value = x }, .{});

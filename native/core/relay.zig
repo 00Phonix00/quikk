@@ -74,7 +74,7 @@ const Route = struct { a: *Peer, a_id: u32, b: *Peer, b_id: u32 };
 const Tunnel = struct {
     via: ?*Peer,
     id: u32,
-    fd: c.fd_t,
+    fd: net.Socket,
     busy: u32 = 0,
     /// What arrived before the connection was up. Null once it is.
     held: ?std.ArrayList(u8) = null,
@@ -128,7 +128,7 @@ fn askWhetherOpen(n: *Node) void {
 pub fn init(n: *Node) !void {
     n.relay = .{ .me = try .fromSeed(sys.randomBytes(32)) };
     // Tests must stay among themselves.
-    if (std.c.getenv("QUIKK_NO_SEEDS") != null) return;
+    if (sys.env("QUIKK_NO_SEEDS") != null) return;
     var lines = std.mem.tokenizeAny(u8, @embedFile("seeds.txt"), "\r\n");
     while (lines.next()) |line| if (line[0] != '#') {
         _ = add(n, std.mem.trim(u8, line, " \t")) catch {};
@@ -585,14 +585,14 @@ fn probe(address: []const u8) !Hash {
     const fd = try net.dial(address);
     // Not our usual throwaway identity, which would replace the link that is already there.
     const nobody = noise.Identity.fromSeed(sys.randomBytes(32)) catch |e| {
-        _ = c.close(fd);
+        net.close(fd);
         return e;
     };
     var link = blk: {
         net.hail(fd, .network, @splat(0)) catch break :blk null;
         break :blk net.Link.open(fd, &nobody, true) catch null;
     } orelse {
-        _ = c.close(fd);
+        net.close(fd);
         return error.NotOurs;
     };
     defer link.deinit();
@@ -710,7 +710,7 @@ pub fn handle(n: *Node, p: *Peer, w: nodes.Wire) !bool {
         errdefer gpa.free(address);
         const t = try gpa.create(Tunnel);
         errdefer gpa.destroy(t);
-        t.* = .{ .via = p, .id = w.id, .fd = -1, .held = .empty };
+        t.* = .{ .via = p, .id = w.id, .fd = net.none, .held = .empty };
         try n.relay.tunnels.append(gpa, t);
         errdefer _ = n.relay.tunnels.pop();
         (try std.Thread.spawn(.{}, exit, .{ n, t, address })).detach();
@@ -730,13 +730,13 @@ pub fn handle(n: *Node, p: *Peer, w: nodes.Wire) !bool {
 /// Lets somebody in who calls through `p`.
 fn welcome(n: *Node, p: *Peer, id: u32) !void {
     const fd = try makeTunnel(n, p, id);
-    errdefer _ = c.close(fd);
+    errdefer net.close(fd);
     const ip = try gpa.dupe(u8, "");
     errdefer gpa.free(ip);
     (try std.Thread.spawn(.{}, serveTunnel, .{ n, fd, ip })).detach();
 }
 
-fn serveTunnel(n: *Node, fd: c.fd_t, ip: []const u8) void {
+fn serveTunnel(n: *Node, fd: net.Socket, ip: []const u8) void {
     _ = n.serve(.{ .fd = fd, .ip = ip, .who = .relayed });
 }
 
@@ -771,7 +771,7 @@ fn findTunnel(n: *Node, p: *Peer, id: u32) ?*Tunnel {
 
 fn cut(t: *Tunnel) void {
     t.via = null;
-    if (t.fd >= 0) _ = c.shutdown(t.fd, 2);
+    if (t.fd != net.none) net.cut(t.fd);
 }
 
 /// Passes a piece of somebody's traffic on. Runs without the lock, because it waits for
@@ -790,7 +790,7 @@ pub fn data(n: *Node, p: *Peer, frame: []u8) !void {
                     if (h.items.len + frame.len > piece) return cut(t);
                     return h.appendSlice(gpa, frame[head..]);
                 }
-                if (t.fd < 0) return;
+                if (t.fd == net.none) return;
                 t.busy += 1;
                 break t;
             }
@@ -810,15 +810,15 @@ pub fn data(n: *Node, p: *Peer, frame: []u8) !void {
     defer n.lock.unlock();
     t.busy -= 1;
     sent catch {
-        _ = c.shutdown(t.fd, 2);
+        net.cut(t.fd);
     };
 }
 
 /// Returns a socket that leads through the relay to whoever is at the other end.
 /// Writes down what a relay gets to see, for a test that looks for things it should not.
 fn spy(bytes: []const u8) void {
-    const path = std.c.getenv("QUIKK_SPY") orelse return;
-    sys.appendFile(std.mem.span(path), bytes) catch {};
+    const path = sys.env("QUIKK_SPY") orelse return;
+    sys.appendFile(path, bytes) catch {};
 }
 
 /// How many others use this computer at the moment.
@@ -828,10 +828,10 @@ pub fn guests(n: *Node) usize {
     return count;
 }
 
-fn makeTunnel(n: *Node, via: *Peer, id: u32) !c.fd_t {
+fn makeTunnel(n: *Node, via: *Peer, id: u32) !net.Socket {
     const fds = try net.pair();
     errdefer for (fds) |fd| {
-        _ = c.close(fd);
+        net.close(fd);
     };
     const t = try gpa.create(Tunnel);
     errdefer gpa.destroy(t);
@@ -852,22 +852,22 @@ fn sendData(p: *Peer, id: u32, frame: []u8) void {
 /// ever to a node, so that nobody can use this one to get at anything else.
 fn exit(n: *Node, t: *Tunnel, address: []u8) void {
     defer gpa.free(address);
-    const fd: c.fd_t = blk: {
+    const fd: net.Socket = blk: {
         n.lock.lock();
         const seen = if (n.relay.known.get(address)) |k| k.good else 0;
         n.lock.unlock();
         if (sys.now() - seen > 10 * 60 * 1000) {
-            _ = probe(address) catch break :blk -1;
+            _ = probe(address) catch break :blk net.none;
             n.lock.lock();
             defer n.lock.unlock();
             if (add(n, address)) |k| k.good = sys.now() else |_| {}
         }
-        break :blk net.dial(address) catch -1;
+        break :blk net.dial(address) catch net.none;
     };
-    if (fd >= 0) net.carry(fd);
+    if (fd != net.none) net.carry(fd);
     n.lock.lock();
     t.fd = fd;
-    while (fd >= 0 and t.held.?.items.len > 0) {
+    while (fd != net.none and t.held.?.items.len > 0) {
         var part = t.held.?;
         t.held = .empty;
         n.lock.unlock();
@@ -877,16 +877,16 @@ fn exit(n: *Node, t: *Tunnel, address: []u8) void {
     }
     t.held.?.deinit(gpa);
     t.held = null;
-    const go = fd >= 0 and t.via != null;
+    const go = fd != net.none and t.via != null;
     n.lock.unlock();
-    if (!go and fd >= 0) _ = c.shutdown(fd, 2);
+    if (!go and fd != net.none) net.cut(fd);
     pump(n, t);
 }
 
 fn pump(n: *Node, t: *Tunnel) void {
     var buf: [head + piece]u8 = undefined;
-    reading: while (t.fd >= 0) {
-        const got = c.recv(t.fd, buf[head..], piece, 0);
+    reading: while (t.fd != net.none) {
+        const got = net.receive(t.fd, buf[head..][0..piece]);
         if (got <= 0) break;
         while (true) {
             {
@@ -901,7 +901,7 @@ fn pump(n: *Node, t: *Tunnel) void {
             sys.sleepMs(5);
         }
     }
-    if (t.fd >= 0) _ = c.shutdown(t.fd, 2);
+    if (t.fd != net.none) net.cut(t.fd);
     n.lock.lock();
     if (t.via) |via| Node.send(via, .{ .t = "shut", .id = t.id });
     for (n.relay.tunnels.items, 0..) |x, i| if (x == t) {
@@ -914,7 +914,7 @@ fn pump(n: *Node, t: *Tunnel) void {
         n.lock.lock();
     }
     n.lock.unlock();
-    if (t.fd >= 0) _ = c.close(t.fd);
+    if (t.fd != net.none) net.close(t.fd);
     gpa.destroy(t);
 }
 
@@ -945,7 +945,7 @@ fn bySerial(n: *Node, serial: u64) ?*Peer {
 }
 
 /// Asks a relay to connect us to another node.
-fn askVia(n: *Node, serial: u64, address: []const u8) !c.fd_t {
+fn askVia(n: *Node, serial: u64, address: []const u8) !net.Socket {
     n.lock.lock();
     defer n.lock.unlock();
     if (n.relay.tunnels.items.len >= max_tunnels) return error.Busy;
@@ -955,7 +955,7 @@ fn askVia(n: *Node, serial: u64, address: []const u8) !c.fd_t {
     return makeTunnel(n, p, number);
 }
 
-fn knock(n: *Node, serial: u64, id: Hash) !c.fd_t {
+fn knock(n: *Node, serial: u64, id: Hash) !net.Socket {
     n.lock.lock();
     defer n.lock.unlock();
     if (n.connected(id)) return error.AlreadyThere;

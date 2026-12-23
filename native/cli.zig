@@ -14,8 +14,8 @@ var out_lock: core.sys.Mutex = .{};
 fn print(text: []const u8) void {
     out_lock.lock();
     defer out_lock.unlock();
-    _ = std.c.write(1, text.ptr, text.len);
-    _ = std.c.write(1, "\n", 1);
+    core.sys.output(text);
+    core.sys.output("\n");
 }
 
 fn hear(from: [32]u8, sound: []const u8) void {
@@ -42,10 +42,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var line: std.ArrayList(u8) = .empty;
     var buf: [4096]u8 = undefined;
     while (true) {
-        const n = std.c.read(0, &buf, buf.len);
+        const n = core.sys.input(&buf);
         // With no input, as when run as a service, just keep the node going.
-        if (n <= 0) while (true) core.sys.sleepMs(60_000);
-        for (buf[0..@intCast(n)]) |ch| {
+        if (n == 0) while (true) core.sys.sleepMs(60_000);
+        for (buf[0..n]) |ch| {
             if (ch != '\n') {
                 try line.append(gpa, ch);
                 continue;

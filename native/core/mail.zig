@@ -44,7 +44,7 @@ pub const Store = struct {
     const head_len = 32 + 32 + 8 + 4;
 
     path: [:0]const u8,
-    fd: c.fd_t,
+    fd: sys.File,
     end: u64 = 0,
     /// Bytes in use. The rest of the file is waiting to be cleaned up.
     live: u64 = 0,
@@ -58,27 +58,26 @@ pub const Store = struct {
         errdefer s.close();
         while (true) {
             var head: [head_len]u8 = undefined;
-            if (c.pread(s.fd, &head, head_len, @intCast(s.end)) != head_len) break;
+            if (sys.readAt(s.fd, &head, s.end) != head_len) break;
             const len = std.mem.readInt(u32, head[72..76], .little);
             var last: [1]u8 = undefined;
             // A crash can cut the last item short.
-            if (len == 0 or len > max_item or c.pread(s.fd, &last, 1, @intCast(s.end + head_len + len - 1)) != 1) break;
+            if (len == 0 or len > max_item or sys.readAt(s.fd, &last, s.end + head_len + len - 1) != 1) break;
             const at = std.mem.readInt(i64, head[64..72], .little);
             if (now - at < keep_ms) try s.index(head[0..32].*, .{ .id = head[32..64].*, .at = at, .offset = s.end + head_len, .len = len });
             s.end += head_len + len;
         }
-        if (c.ftruncate(s.fd, @intCast(s.end)) != 0) return error.WriteFailed;
+        try sys.cutFile(s.fd, s.end);
         try s.tidy(now);
         return s;
     }
 
-    fn openFile(z: [:0]const u8, fresh: bool) !c.fd_t {
-        const fd = c.open(z, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = fresh, .CLOEXEC = true }, @as(c_uint, 0o600));
-        return if (fd < 0) error.CannotWrite else fd;
+    fn openFile(path: []const u8, fresh: bool) !sys.File {
+        return sys.openFile(path, .{ .write = true, .create = true, .fresh = fresh }) catch error.CannotWrite;
     }
 
     pub fn close(s: *Store) void {
-        _ = c.close(s.fd);
+        sys.closeFile(s.fd);
         for (s.boxes.values()) |*b| b.items.deinit(gpa);
         s.boxes.deinit(gpa);
     }
@@ -121,13 +120,13 @@ pub const Store = struct {
     }
 
     fn write(s: *Store, bytes: []const u8, at: u64) !void {
-        if (c.pwrite(s.fd, bytes.ptr, bytes.len, @intCast(at)) != bytes.len) return error.WriteFailed;
+        try sys.writeAt(s.fd, bytes, at);
     }
 
     pub fn read(s: *Store, a: Allocator, tag: Hash, id: Hash) !?[]u8 {
         for (s.list(tag)) |x| if (std.mem.eql(u8, &x.id, &id)) {
             const out = try a.alloc(u8, x.len);
-            if (c.pread(s.fd, out.ptr, out.len, @intCast(x.offset)) != out.len) return error.ReadFailed;
+            if (sys.readAt(s.fd, out, x.offset) != out.len) return error.ReadFailed;
             return out;
         };
         return null;
@@ -156,7 +155,7 @@ pub const Store = struct {
             defer gpa.free(data);
             _ = try next.put(tag, x.id, data, x.at);
         };
-        if (c.rename(temporary, s.path) != 0) return error.RenameFailed;
+        try sys.rename(temporary, s.path);
         next.max = s.max;
         s.close();
         s.* = next;
@@ -556,9 +555,9 @@ pub fn tick(n: *Node) void {
 // ---------------------------------------------------------------- tests
 
 test "a relay keeps things across restarts, once, and not for ever" {
-    const path = try std.fmt.allocPrintSentinel(gpa, "/tmp/quikk-mail-{s}", .{&sys.hex(sys.randomBytes(8))}, 0);
+    const path = try sys.temporary("mail");
     defer gpa.free(path);
-    defer _ = c.unlink(path);
+    defer sys.unlink(path);
     const a, const b = .{ @as(Hash, @splat(1)), @as(Hash, @splat(2)) };
     var s: Store = try .open(path, 1 << 20, 0);
     try std.testing.expect(try s.put(a, a, "first", 1000));
@@ -566,7 +565,7 @@ test "a relay keeps things across restarts, once, and not for ever" {
     try std.testing.expect(try s.put(a, b, "second", 5000));
     try std.testing.expect(try s.put(b, b, "elsewhere", 5000));
     // Cut the last one short, as a crash would.
-    _ = c.ftruncate(s.fd, @intCast(s.end - 3));
+    try sys.cutFile(s.fd, s.end - 3);
     s.close();
     s = try .open(path, 1 << 20, 6000);
     try std.testing.expectEqual(2, s.list(a).len);
@@ -587,9 +586,9 @@ test "a relay keeps things across restarts, once, and not for ever" {
 }
 
 test "an old file shrinks and keeps what is still wanted" {
-    const path = try std.fmt.allocPrintSentinel(gpa, "/tmp/quikk-mail-{s}", .{&sys.hex(sys.randomBytes(8))}, 0);
+    const path = try sys.temporary("mail");
     defer gpa.free(path);
-    defer _ = c.unlink(path);
+    defer sys.unlink(path);
     var s: Store = try .open(path, 1 << 30, 0);
     defer s.close();
     const big: [30_000]u8 = @splat(7);

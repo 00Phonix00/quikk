@@ -13,11 +13,12 @@ const big = 16;
 
 // ---------------------------------------------------------------- range coder
 
-const Prob = u16;
+pub const Prob = u16;
 const half: Prob = 1 << 10;
 
 const Encoder = struct {
     out: *std.ArrayList(u8),
+    gpa: std.mem.Allocator = gpa,
     low: u64 = 0,
     range: u32 = 0xffffffff,
     cache: u8 = 0,
@@ -28,7 +29,7 @@ const Encoder = struct {
             const carry: u8 = @truncate(e.low >> 32);
             var first = true;
             while (e.pending > 0) : (e.pending -= 1) {
-                try e.out.append(gpa, (if (first) e.cache else 0xff) +% carry);
+                try e.out.append(e.gpa, (if (first) e.cache else 0xff) +% carry);
                 first = false;
             }
             e.cache = @truncate(e.low >> 24);
@@ -63,7 +64,7 @@ const Encoder = struct {
             }
         }
     }
-    fn finish(e: *Encoder) !void {
+    pub fn finish(e: *Encoder) !void {
         for (0..5) |_| try e.shift();
     }
 };
@@ -74,7 +75,7 @@ const Decoder = struct {
     range: u32 = 0xffffffff,
     code: u32 = 0,
 
-    fn init(in: []const u8) Decoder {
+    pub fn init(in: []const u8) Decoder {
         var d: Decoder = .{ .in = in };
         for (0..5) |_| d.code = d.code << 8 | d.next();
         return d;
@@ -118,25 +119,25 @@ const Decoder = struct {
 };
 
 /// Packs and unpacks with the same code, so the two can't drift apart.
-fn Coder(comptime packing: bool) type {
+pub fn Coder(comptime packing: bool) type {
     return struct {
         c: if (packing) Encoder else Decoder,
         const Self = @This();
 
-        fn bit(s: *Self, p: *Prob, b: bool) !bool {
+        pub fn bit(s: *Self, p: *Prob, b: bool) !bool {
             if (packing) {
                 try s.c.bit(p, b);
                 return b;
             } else return s.c.bit(p);
         }
-        fn plain(s: *Self, v: u32, n: u5) !u32 {
+        pub fn plain(s: *Self, v: u32, n: u5) !u32 {
             if (packing) {
                 try s.c.plain(v, n);
                 return v;
             } else return s.c.plain(n);
         }
         /// Small numbers one step at a time, large ones by their length.
-        fn number(s: *Self, ps: *[14]Prob, v: u32) !u32 {
+        pub fn number(s: *Self, ps: *[14]Prob, v: u32) !u32 {
             var n: u32 = 0;
             while (n < 14) : (n += 1) if (!try s.bit(&ps[n], v > n)) return n;
             var len: u5 = 0;

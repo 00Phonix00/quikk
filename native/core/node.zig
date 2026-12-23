@@ -409,7 +409,7 @@ pub const Node = struct {
     me: noise.Identity,
     ring_key: ring.Key,
     port: u16 = 0,
-    listener: std.c.fd_t = -1,
+    listener: net.Socket = net.none,
     guests: usize = 0,
     calls: usize = 0,
     relay: relay.State = undefined,
@@ -1212,18 +1212,18 @@ pub const Node = struct {
             n.lock.unlock();
             const where = gpa.dupe(u8, got.ip) catch null;
             if (full or where == null) {
-                _ = std.c.close(got.fd);
+                net.close(got.fd);
                 continue;
             }
             const t = std.Thread.spawn(.{}, serveCaller, .{ n, got.fd, where.? }) catch {
-                _ = std.c.close(got.fd);
+                net.close(got.fd);
                 continue;
             };
             t.detach();
         }
     }
 
-    fn serveCaller(n: *Node, fd: std.c.fd_t, ip: []const u8) void {
+    fn serveCaller(n: *Node, fd: net.Socket, ip: []const u8) void {
         _ = n.serve(.{ .fd = fd, .ip = ip, .who = .caller });
     }
 
@@ -1352,7 +1352,7 @@ pub const Node = struct {
     }
 
     const Call = struct {
-        fd: std.c.fd_t,
+        fd: net.Socket,
         /// Empty when it goes through a relay.
         ip: []const u8,
         who: union(enum) {
@@ -1402,7 +1402,7 @@ pub const Node = struct {
         const ip = call_.ip;
         defer gpa.free(ip);
         const got = n.greet(call_) catch {
-            _ = std.c.close(call_.fd);
+            net.close(call_.fd);
             return false;
         };
         const p = gpa.create(Peer) catch return false;
