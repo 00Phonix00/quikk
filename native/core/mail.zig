@@ -11,6 +11,7 @@ const net = @import("net.zig");
 const noise = @import("noise.zig");
 const relay = @import("relay.zig");
 const nodes = @import("node.zig");
+const rules = @import("rules.zig");
 const Node = nodes.Node;
 const Peer = nodes.Peer;
 const Event = nodes.Event;
@@ -279,7 +280,7 @@ fn openLetter(a: Allocator, me: *const noise.Identity, secret: Hash, data: []con
 // ---------------------------------------------------------------- our own boxes
 
 const Mine = union(enum) {
-    space: Hash,
+    space: struct { id: Hash, key: Hash, until: i64 },
     /// Letters, with the secret they are sealed with.
     letters: Hash,
 };
@@ -311,11 +312,14 @@ pub fn refresh(n: *Node) !void {
     const token = codeSecret(n.token());
     while (period <= periodOf(now + 60 * 60 * 1000)) : (period += 1) {
         try m.boxes.put(gpa, boxTag(token, period), .{ .letters = token });
-        for (n.spaces.items) |s| {
+        for (n.spaces.items) |*s| {
             if (m.boxes.count() + 2 > max_boxes) break;
-            try m.boxes.put(gpa, boxTag(s.key, period), .{ .space = s.id });
+            var buf: [4096]u8 = undefined;
+            var small: std.heap.FixedBufferAllocator = .init(&buf);
+            for (rules.keys(s, small.allocator()) catch break) |k| if (k.until > now - keep_ms)
+                try m.boxes.put(gpa, boxTag(k.key, period), .{ .space = .{ .id = s.id, .key = k.key, .until = k.until } });
             if (s.peer != null) continue;
-            const secret = memberSecret(s.key, n.me.id());
+            const secret = memberSecret(rules.access(s), n.me.id());
             try m.boxes.put(gpa, boxTag(secret, period), .{ .letters = secret });
         }
     }
@@ -372,7 +376,10 @@ fn leaveEvent(n: *Node, p: *Peer, key: Hash, e: Event) !void {
 /// Leaves something we just said for those who are away.
 pub fn post(n: *Node, e: Event) void {
     const s = n.findSpace(e.space) orelse return;
-    for (n.peers.items) |p| if (p.told != 0) leaveEvent(n, p, s.key, e) catch {};
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for (rules.keys(s, arena.allocator()) catch return) |k| if (rules.belongs(s, k.key, e.at, e.body))
+        for (n.peers.items) |p| if (p.told != 0) leaveEvent(n, p, k.key, e) catch {};
 }
 
 /// Lets somebody who may be away know that we want to talk.
@@ -398,8 +405,10 @@ fn compare(n: *Node, p: *Peer, tag: Hash, ids: []const []const u8) !void {
     for (ids) |x| try there.put(a, try sys.unhex(32, x), {});
     switch (mine) {
         .letters => {},
-        .space => |id| {
-            const key = n.findSpace(id).?.key;
+        .space => |box| {
+            const id = box.id;
+            const key = box.key;
+            const s = n.findSpace(id).?;
             const now = sys.now();
             const me = n.me.id();
             var own: usize = 0;
@@ -407,7 +416,7 @@ fn compare(n: *Node, p: *Peer, tag: Hash, ids: []const []const u8) !void {
             while (i > 0) {
                 i -= 1;
                 const e = n.events.items[i];
-                if (!std.mem.eql(u8, &e.space, &id) or !std.mem.eql(u8, &boxTag(key, periodOf(e.at)), &tag)) continue;
+                if (!std.mem.eql(u8, &e.space, &id) or !std.mem.eql(u8, &boxTag(key, periodOf(e.at)), &tag) or !rules.belongs(s, key, e.at, e.body)) continue;
                 if (there.swapRemove(itemId(key, e.id)) or !std.mem.eql(u8, &e.author, &me) or now - e.at >= keep_ms) continue;
                 own += 1;
                 if (own <= max_own) try leaveEvent(n, p, key, e);
@@ -446,8 +455,14 @@ fn take(n: *Node, tag: Hash, id: Hash, data: []const u8) !void {
     // Whatever becomes of it, once is enough.
     try n.mail.junk.put(gpa, id, {});
     switch (mine) {
-        .space => |space| {
-            const got = try openEvent(a, n.findSpace(space).?.key, space, id, data);
+        .space => |box| {
+            const got = try openEvent(a, box.key, box.id, id, data);
+            // Whoever was removed still has the old key, but may not go on using it.
+            if (got.event.at > box.until and !rules.bringsKey(got.event.body)) return error.Refused;
+            if (rules.banned(n.findSpace(box.id).?, n.me.id()) and !rules.isRule(got.event.body)) {
+                _ = n.mail.junk.remove(id);
+                return error.Banned;
+            }
             try n.receiveMail(got.event, got.relays);
         },
         .letters => |secret| {

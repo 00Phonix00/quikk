@@ -8,6 +8,7 @@ const ring = @import("ring.zig");
 const chain = @import("chain.zig");
 const relay = @import("relay.zig");
 const mail = @import("mail.zig");
+const rules = @import("rules.zig");
 const Ed25519 = std.crypto.sign.Ed25519;
 const X25519 = std.crypto.dh.X25519;
 const Blake3 = std.crypto.hash.Blake3;
@@ -136,7 +137,7 @@ fn unhexAlloc(a: Allocator, text: []const u8) ![]u8 {
 pub const Invite = struct {
     id: Hash,
     token: [16]u8,
-    space: ?struct { key: Hash, name: []const u8 } = null,
+    space: ?struct { key: Hash, name: []const u8, access: ?Hash = null } = null,
     /// Where the inviter may be reached directly, separated by commas.
     addresses: []const u8,
     /// Relays that lead to them otherwise.
@@ -145,13 +146,14 @@ pub const Invite = struct {
     pub fn encode(i: Invite, a: Allocator) ![]u8 {
         var raw: std.ArrayList(u8) = .empty;
         try raw.append(a, 1);
-        try raw.append(a, @intFromBool(i.space != null));
+        try raw.append(a, if (i.space) |s| if (s.access != null) 3 else 1 else 0);
         try raw.appendSlice(a, &i.id);
         try raw.appendSlice(a, &i.token);
         if (i.space) |s| {
             try raw.appendSlice(a, &s.key);
             try raw.append(a, @intCast(s.name.len));
             try raw.appendSlice(a, s.name);
+            if (s.access) |x| try raw.appendSlice(a, &x);
         }
         try raw.appendSlice(a, i.addresses);
         if (i.relays.len > 0) try raw.print(a, "|{s}", .{i.relays});
@@ -168,14 +170,19 @@ pub const Invite = struct {
         const dec = std.base64.url_safe_no_pad.Decoder;
         const raw = try a.alloc(u8, dec.calcSizeForSlice(code[code_prefix.len..]) catch return error.BadCode);
         dec.decode(raw, code[code_prefix.len..]) catch return error.BadCode;
-        if (raw.len < 50 or raw[0] != 1 or raw[1] > 1) return error.BadCode;
+        if (raw.len < 50 or raw[0] != 1 or raw[1] == 2 or raw[1] > 3) return error.BadCode;
         var out: Invite = .{ .id = raw[2..34].*, .token = raw[34..50].*, .addresses = raw[50..] };
-        if (raw[1] == 1) {
+        if (raw[1] != 0) {
             if (raw.len < 83 or raw.len < 83 + @as(usize, raw[82])) return error.BadCode;
             const end = 83 + @as(usize, raw[82]);
             out.space = .{ .key = raw[50..82].*, .name = raw[83..end] };
             if (!std.unicode.utf8ValidateSlice(raw[83..end])) return error.BadCode;
             out.addresses = raw[end..];
+            if (raw[1] == 3) {
+                if (raw.len < end + 32) return error.BadCode;
+                out.space.?.access = raw[end..][0..32].*;
+                out.addresses = raw[end + 32 ..];
+            }
         }
         if (std.mem.indexOfScalar(u8, out.addresses, '|')) |cut| {
             out.relays = out.addresses[cut + 1 ..];
@@ -191,12 +198,15 @@ pub const Invite = struct {
 
 // ---------------------------------------------------------------- node
 
-const Space = struct {
+pub const Space = struct {
     id: Hash,
     key: Hash,
     name: []const u8,
     /// Set for a direct conversation.
     peer: ?Hash = null,
+    /// The key in use when we got our invite code, if it was no longer the first.
+    given: ?Hash = null,
+    rules: rules.Rules = .{},
 };
 
 const Person = struct {
@@ -287,7 +297,7 @@ pub const Peer = struct {
     pub fn id(p: *const Peer) Hash {
         return p.link.session.peer;
     }
-    fn shares(p: *const Peer, space: Hash) bool {
+    pub fn shares(p: *const Peer, space: Hash) bool {
         for (p.shared.items) |s| if (eql(&s, &space)) return true;
         return false;
     }
@@ -333,10 +343,11 @@ const Args = struct {
     value: []const u8 = "",
     id: []const u8 = "",
     name: []const u8 = "",
+    wipe: bool = false,
 };
 
 const Saved = struct {
-    spaces: []const struct { key: []const u8, name: []const u8 } = &.{},
+    spaces: []const struct { key: []const u8, name: []const u8, given: []const u8 = "" } = &.{},
     people: []const struct { id: []const u8, contact: bool, addresses: []const []const u8, relays: []const []const u8 = &.{}, token: []const u8 = "", door: []const u8 = "" } = &.{},
     nodes: []const []const u8 = &.{},
     handle: []const u8 = "",
@@ -405,6 +416,7 @@ pub const Node = struct {
     address: []const u8 = "",
     status: []const u8 = "online",
     prefs: []const u8 = "",
+    loaded: bool = false,
 
     pub fn start(o: Options) !*Node {
         try sys.makeDir(o.dir);
@@ -464,7 +476,10 @@ pub const Node = struct {
         if (try sys.readFile(try n.path(a, "state.json"))) |text| {
             defer gpa.free(text);
             const s = try std.json.parseFromSliceLeaky(Saved, a, text, .{ .ignore_unknown_fields = true });
-            for (s.spaces) |x| _ = try n.addSpace(try sys.unhex(32, x.key), x.name, null);
+            for (s.spaces) |x| {
+                const id = try n.addSpace(try sys.unhex(32, x.key), x.name, null);
+                if (x.given.len > 0) n.findSpace(id).?.given = try sys.unhex(32, x.given);
+            }
             for (s.people) |x| {
                 const p = try n.person(try sys.unhex(32, x.id));
                 for (x.addresses) |addr| try addAddress(p, addr);
@@ -497,6 +512,8 @@ pub const Node = struct {
                 try n.remember(e);
             }
         }
+        for (n.spaces.items) |*s| try rules.work(n, s);
+        n.loaded = true;
         if (try sys.readFile(try n.path(a, "chain.jsonl"))) |text| {
             defer gpa.free(text);
             var lines = std.mem.tokenizeScalar(u8, text, '\n');
@@ -525,7 +542,7 @@ pub const Node = struct {
         const PersonJson = @typeInfo(@FieldType(Saved, "people")).pointer.child;
         var spaces: std.ArrayList(SpaceJson) = .empty;
         for (n.spaces.items) |s| if (s.peer == null)
-            try spaces.append(a, .{ .key = try a.dupe(u8, &sys.hex(s.key)), .name = s.name });
+            try spaces.append(a, .{ .key = try a.dupe(u8, &sys.hex(s.key)), .name = s.name, .given = if (s.given) |x| try a.dupe(u8, &sys.hex(x)) else "" });
         var people: std.ArrayList(PersonJson) = .empty;
         for (n.people.keys(), n.people.values()) |id, p| try people.append(a, .{
             .id = try a.dupe(u8, &sys.hex(id)),
@@ -619,7 +636,7 @@ pub const Node = struct {
     }
 
     /// The key of a direct conversation, which only its two people can work out.
-    fn directKey(n: *Node, other: Hash) !Hash {
+    pub fn directKey(n: *Node, other: Hash) !Hash {
         const mine: X25519.KeyPair = try .fromEd25519(n.me.sign);
         const shared = try X25519.scalarmult(mine.secret_key, try X25519.publicKeyFromEd25519(try .fromBytes(other)));
         const me = n.me.id();
@@ -680,14 +697,17 @@ pub const Node = struct {
     fn stateJson(n: *Node, a: Allocator) !std.json.Value {
         // Built as text once and parsed back, so it can be nested in replies.
         const CertJson = struct { id: []const u8, handle: []const u8, height: u32, crowd: u8, revoked: bool };
-        const SpaceJson = struct { id: []const u8, name: []const u8, peer: ?[]const u8 };
+        const SpaceJson = struct { id: []const u8, name: []const u8, peer: ?[]const u8, owner: ?[]const u8, outside: bool, gone: []const []const u8 };
         const OnlineJson = struct { id: []const u8, status: []const u8, direct: bool, voice: ?struct { space: []const u8, channel: []const u8 } };
         var certs: std.ArrayList(CertJson) = .empty;
         for (n.chain.state.certs.keys(), n.chain.state.certs.values()) |id, x|
             try certs.append(a, .{ .id = try a.dupe(u8, &sys.hex(id)), .handle = x.handle, .height = x.height, .crowd = x.crowd, .revoked = n.isRevoked(id) });
         var spaces: std.ArrayList(SpaceJson) = .empty;
-        for (n.spaces.items) |s|
-            try spaces.append(a, .{ .id = try a.dupe(u8, &sys.hex(s.id)), .name = s.name, .peer = if (s.peer) |p| try a.dupe(u8, &sys.hex(p)) else null });
+        for (n.spaces.items) |s| {
+            const gone = try a.alloc([]const u8, s.rules.gone.count());
+            for (gone, s.rules.gone.keys()) |*to, id| to.* = try a.dupe(u8, &sys.hex(id));
+            try spaces.append(a, .{ .id = try a.dupe(u8, &sys.hex(s.id)), .name = s.name, .peer = if (s.peer) |p| try a.dupe(u8, &sys.hex(p)) else null, .owner = if (s.rules.owner) |o| try a.dupe(u8, &sys.hex(o)) else null, .outside = s.rules.outside, .gone = gone });
+        }
         var online: std.ArrayList(OnlineJson) = .empty;
         for (n.peers.items) |p| if (p.ready and p.shared.items.len > 0)
             try online.append(a, .{ .voice = if (p.voice) |v| .{ .space = try a.dupe(u8, &sys.hex(v.space)), .channel = try a.dupe(u8, v.channel()) } else null, .id = try a.dupe(u8, &sys.hex(p.id())), .status = p.status, .direct = p.ip.len > 0 });
@@ -725,6 +745,29 @@ pub const Node = struct {
         var copy = e;
         copy.body = try gpa.dupe(u8, e.body);
         try n.events.append(gpa, copy);
+        if (n.loaded and rules.isRule(copy.body)) if (n.findSpace(copy.space)) |s| try rules.work(n, s);
+    }
+
+    /// Signs something of our own. It still has to be published.
+    pub fn say(n: *Node, space: Hash, body: []const u8) !Event {
+        // Keep our own messages in order even if the clock steps back.
+        var at = sys.now();
+        var i = n.events.items.len;
+        while (i > 0) {
+            i -= 1;
+            const last = n.events.items[i];
+            if (!eql(&last.author, &n.me.id())) continue;
+            at = @max(at, last.at + 1);
+            break;
+        }
+        const e = try Event.create(&n.me, space, at, body);
+        try n.keep(e);
+        return e;
+    }
+
+    pub fn publish(n: *Node, e: Event) !void {
+        n.shareEvent(e, null);
+        mail.post(n, e);
     }
 
     fn keep(n: *Node, e: Event) !void {
@@ -742,10 +785,12 @@ pub const Node = struct {
         const s = n.findSpace(e.space) orelse return error.UnknownSpace;
         if (s.peer) |other| if (!eql(&e.author, &other) and !eql(&e.author, &n.me.id())) return error.NotAMember;
         if (e.body.len > max_body or n.isRevoked(e.author) or e.at < 0 or e.at > sys.now() + max_future_ms) return error.Refused;
+        if (!rules.accepts(s, e.author, e.at)) return error.Refused;
         try n.heardFrom(e.author, relays);
         if (n.seen.contains(e.id)) return;
         try n.keep(e);
         n.shareEvent(e, null);
+        rules.settle(n);
     }
 
     /// Somebody who has our code, or is in a server with us, wants to talk.
@@ -786,6 +831,7 @@ pub const Node = struct {
         if (e.body.len > max_body) return error.TooLong;
         if (n.isRevoked(e.author)) return false;
         if (e.at > sys.now() + max_future_ms or e.at < 0) return false;
+        if (!rules.accepts(s, e.author, e.at)) return false;
         try e.check();
         try n.keep(e);
         return true;
@@ -813,7 +859,7 @@ pub const Node = struct {
         for (n.peers.items) |p| if (p != except and p.shares(e.space)) p.link.send(text);
     }
 
-    fn sendVoice(n: *Node, p: *Peer) void {
+    pub fn sendVoice(n: *Node, p: *Peer) void {
         const v = n.voice orelse return send(p, .{ .t = "voice" });
         // Others only learn that we are not anywhere they know.
         if (p.shares(v.space)) send(p, .{ .t = "voice", .space = &sys.hex(v.space), .item = v.channel() }) else send(p, .{ .t = "voice" });
@@ -859,21 +905,34 @@ pub const Node = struct {
         return out;
     }
 
-    fn sendTags(n: *Node, p: *Peer) void {
+    pub fn sendTags(n: *Node, p: *Peer) void {
         if (p.network) return;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
         var tags: std.ArrayList([]const u8) = .empty;
-        for (n.spaces.items) |s| {
+        for (n.spaces.items) |*s| {
             if (s.peer) |other| if (!eql(&other, &p.id())) continue;
-            tags.append(a, a.dupe(u8, &sys.hex(tag(s.key, p.link.session.binding, n.me.id()))) catch return) catch return;
+            const shown = if (s.peer != null) &[_]Hash{s.key} else rules.shownTo(s, a, p.id()) catch return;
+            for (shown) |key| tags.append(a, a.dupe(u8, &sys.hex(tag(key, p.link.session.binding, n.me.id()))) catch return) catch return;
         }
         send(p, .{ .t = "tags", .tags = tags.items });
     }
 
+    /// Whether somebody has shown that they belong in a space.
+    pub fn recognises(n: *Node, p: *const Peer, s: *const Space) bool {
+        _ = n;
+        const id = p.id();
+        if (s.peer != null) return has(p.tags.items, tag(s.key, p.link.session.binding, id));
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        for (rules.acceptedFrom(s, arena.allocator(), id) catch return false) |key|
+            if (has(p.tags.items, tag(key, p.link.session.binding, id))) return true;
+        return false;
+    }
+
     /// Works out which spaces both sides have, and starts catching up on new ones.
-    fn matchSpaces(n: *Node, p: *Peer) !void {
+    pub fn matchSpaces(n: *Node, p: *Peer) !void {
         if (!p.ready or p.network) return;
         const id = p.id();
         // Somebody from a shared server may open a direct conversation.
@@ -886,8 +945,8 @@ pub const Node = struct {
             }
         }
         const before = p.shared.items.len;
-        for (n.spaces.items) |s| {
-            if (p.shares(s.id) or !has(p.tags.items, tag(s.key, p.link.session.binding, id))) continue;
+        for (n.spaces.items) |*s| {
+            if (p.shares(s.id) or !n.recognises(p, s)) continue;
             try p.shared.append(gpa, s.id);
             n.sendHave(p, s.id);
         }
@@ -907,6 +966,7 @@ pub const Node = struct {
     }
 
     fn isMember(n: *Node, space: Hash, id: Hash) bool {
+        if (n.findSpace(space)) |s| if (rules.banned(s, id)) return false;
         for (n.peers.items) |p| if (eql(&p.id(), &id) and p.shares(space)) return true;
         for (n.events.items) |e| if (eql(&e.space, &space) and eql(&e.author, &id)) return true;
         return false;
@@ -921,6 +981,7 @@ pub const Node = struct {
         const a = arena.allocator();
         var members: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
         for (n.events.items) |e| if (eql(&e.space, &space)) try members.put(a, e.author, {});
+        for (n.findSpace(space).?.rules.gone.keys()) |id| _ = members.orderedRemove(id);
         for (n.peers.items) |other| if (other.shares(space)) try members.put(a, other.id(), {});
         var list: std.ArrayList(PersonAddress) = .empty;
         for (members.keys()) |id| {
@@ -1509,6 +1570,7 @@ pub const Node = struct {
                 };
                 if (fresh) n.shareEvent(n.events.items[n.events.items.len - 1], p);
             }
+            rules.settle(n);
         } else if (eql(w.t, "people")) {
             if (!p.shares(try sys.unhex(32, w.space)) or w.people.len > 1000) return error.NotAMember;
             for (w.people) |x| {
@@ -1540,28 +1602,33 @@ pub const Node = struct {
         if (eql(cmd, "state")) return toJson(a, try n.stateJson(a));
         if (eql(cmd, "post")) {
             const space = try sys.unhex(32, x.space);
-            if (n.findSpace(space) == null) return error.UnknownSpace;
+            if ((n.findSpace(space) orelse return error.UnknownSpace).rules.outside) return error.Removed;
             if (x.body.len > max_body) return error.TooLong;
-            // Keep our own messages in order even if the clock steps back.
-            var at = sys.now();
-            if (n.events.items.len > 0) {
-                const last = n.events.items[n.events.items.len - 1];
-                if (eql(&last.author, &n.me.id())) at = @max(at, last.at + 1);
-            }
-            const e = try Event.create(&n.me, space, at, x.body);
-            try n.keep(e);
-            n.shareEvent(e, null);
-            mail.post(n, e);
+            const e = try n.say(space, x.body);
+            try n.publish(e);
+            rules.settle(n);
             return toJson(a, .{ .id = &sys.hex(e.id) });
         }
         if (eql(cmd, "create")) {
             if (x.name.len == 0 or x.name.len > 100) return error.BadName;
-            const id = try n.addSpace(sys.randomBytes(32), x.name, null);
+            const seed = sys.randomBytes(32);
+            const id = try n.addSpace(rules.serverKey(seed, n.me.id()), x.name, null);
             n.save();
             // So that people we are already connected to can join right away.
             for (n.peers.items) |peer| n.sendTags(peer);
             n.emitState();
-            return toJson(a, .{ .space = &sys.hex(id) });
+            // The seed belongs in the server's first event. It proves whose server this is.
+            return toJson(a, .{ .space = &sys.hex(id), .seed = &sys.hex(seed) });
+        }
+        if (eql(cmd, "remove")) { // somebody from our server, for good with `ban`
+            const s = n.findSpace(try sys.unhex(32, x.space)) orelse return error.UnknownSpace;
+            try rules.remove(n, s, try sys.unhex(32, x.id), eql(x.value, "ban"), x.wipe);
+            return "{}";
+        }
+        if (eql(cmd, "unban")) {
+            const s = n.findSpace(try sys.unhex(32, x.space)) orelse return error.UnknownSpace;
+            try rules.unban(n, s, try sys.unhex(32, x.id));
+            return "{}";
         }
         if (eql(cmd, "invite")) {
             var out: Invite = .{ .id = n.me.id(), .token = n.token(), .addresses = if (n.direct) try n.reachable(a) else "", .relays = try std.mem.join(a, ",", try relay.mine(n, a)) };
@@ -1569,7 +1636,9 @@ pub const Node = struct {
             if (x.space.len > 0) {
                 const s = n.findSpace(try sys.unhex(32, x.space)) orelse return error.UnknownSpace;
                 if (s.peer != null) return error.UnknownSpace;
-                out.space = .{ .key = s.key, .name = s.name };
+                if (s.rules.outside) return error.Removed;
+                const now = rules.access(s);
+                out.space = .{ .key = s.key, .name = s.name, .access = if (eql(&now, &s.key)) null else now };
             }
             return toJson(a, .{ .code = try out.encode(a) });
         }
@@ -1592,7 +1661,14 @@ pub const Node = struct {
             p.next_try = 0;
             p.wait_ms = 5000;
             var space: ?[64]u8 = null;
-            if (i.space) |s| space = sys.hex(try n.addSpace(s.key, s.name, null)) else {
+            if (i.space) |s| {
+                const id = try n.addSpace(s.key, s.name, null);
+                space = sys.hex(id);
+                const mine = n.findSpace(id).?;
+                if (s.access) |k| mine.given = k;
+                try rules.work(n, mine);
+                n.relay.stale = true;
+            } else {
                 p.token = i.token;
                 try n.befriend(i.id);
                 try mail.write(n, i.id, mail.codeSecret(i.token));
@@ -1611,7 +1687,7 @@ pub const Node = struct {
             const id = try sys.unhex(32, x.id);
             const fresh = if (n.people.get(id)) |p| !p.contact else true;
             try n.befriend(id);
-            if (fresh) for (n.spaces.items) |s| if (s.peer == null and n.isMember(s.id, id)) try mail.write(n, id, mail.memberSecret(s.key, id));
+            if (fresh) for (n.spaces.items) |s| if (s.peer == null and n.isMember(s.id, id)) try mail.write(n, id, mail.memberSecret(rules.access(&s), id));
             n.save();
             for (n.peers.items) |peer| if (eql(&peer.id(), &id)) {
                 n.sendTags(peer);
@@ -1725,10 +1801,11 @@ test "invites survive the trip and junk is refused" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const i: Invite = .{ .id = @splat(3), .token = @splat(9), .space = .{ .key = @splat(5), .name = "Night Shift" }, .addresses = "10.0.0.2:47110,example.org:1", .relays = "relay.example.org:47110" };
+    const i: Invite = .{ .id = @splat(3), .token = @splat(9), .space = .{ .key = @splat(5), .name = "Night Shift", .access = @splat(6) }, .addresses = "10.0.0.2:47110,example.org:1", .relays = "relay.example.org:47110" };
     const code = try i.encode(a);
     const back = try Invite.decode(a, code);
     try std.testing.expectEqualStrings("Night Shift", back.space.?.name);
+    try std.testing.expectEqual(@as(Hash, @splat(6)), back.space.?.access.?);
     try std.testing.expectEqualStrings(i.addresses, back.addresses);
     try std.testing.expectEqualStrings(i.relays, back.relays);
     for (0..code.len) |n| if (Invite.decode(a, code[0..n])) |cut| {

@@ -5,4 +5,5 @@ pub const noise = @import("noise.zig");
 pub const net = @import("net.zig");
 pub const relay = @import("relay.zig");
 pub const mail = @import("mail.zig");
+pub const rules = @import("rules.zig");
 pub const node = @import("node.zig");
