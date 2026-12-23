@@ -14,11 +14,12 @@ const help =
     \\
     \\  --port <number>       Port to listen on (47110)
     \\  --data <folder>       Where to keep its files
+    \\  --storage <MB>        Most disk space for waiting messages (4096)
     \\  --relay <host:port>   Another relay to connect to; can be given more than once
     \\  --help                Show this
     \\
     \\It uses internet traffic in both directions, about 100 MB an hour for a call between
-    \\two people, and up to 4 GB of disk space for messages to people who are offline.
+    \\two people, and disk space for messages to people who are offline.
     \\Other relays list its address publicly.
     \\
 ;
@@ -56,6 +57,7 @@ fn dataFolder() ![]const u8 {
 pub fn run(args: []const [:0]const u8) !void {
     var port: u16 = core.node.default_port;
     var data: ?[]const u8 = null;
+    var storage: u64 = 4096;
     var relays: std.ArrayList([]const u8) = .empty;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -65,7 +67,7 @@ pub fn run(args: []const [:0]const u8) !void {
             print("{s}", .{help});
             return;
         }
-        const known = for ([_][]const u8{ "--port", "--data", "--relay" }) |x| {
+        const known = for ([_][]const u8{ "--port", "--data", "--storage", "--relay" }) |x| {
             if (std.mem.eql(u8, name, x)) break true;
         } else false;
         if (!known) fail("Unknown option {s}. Try --help.", .{name});
@@ -75,6 +77,9 @@ pub fn run(args: []const [:0]const u8) !void {
         if (std.mem.eql(u8, name, "--port")) {
             port = std.fmt.parseInt(u16, value, 10) catch 0;
             if (port == 0) fail("{s} is not a port. Use a number from 1 to 65535.", .{value});
+        } else if (std.mem.eql(u8, name, "--storage")) {
+            storage = std.fmt.parseInt(u32, value, 10) catch 0;
+            if (storage == 0) fail("{s} is not a size. Write megabytes, such as 1024.", .{value});
         } else if (std.mem.eql(u8, name, "--data")) {
             data = value;
         } else {
@@ -85,7 +90,7 @@ pub fn run(args: []const [:0]const u8) !void {
     const folder = data orelse try dataFolder();
     // The folders above it may not exist on a fresh server.
     for (folder[1..], 1..) |ch, at| if (ch == '/') sys.makeParent(folder[0..at]);
-    const node = core.node.Node.start(.{ .dir = folder, .port = port, .guests = 1000, .direct = true, .relay = true, .only_relay = true, .emit = quiet }) catch |e| switch (e) {
+    const node = core.node.Node.start(.{ .dir = folder, .port = port, .guests = 1000, .mail_limit = storage << 20, .direct = true, .relay = true, .only_relay = true, .emit = quiet }) catch |e| switch (e) {
         error.PortInUse => fail("Port {d} is already in use. Choose another with --port.", .{port}),
         else => fail("Could not start with files in {s} ({t}). Another copy may be running.", .{ folder, e }),
     };

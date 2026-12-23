@@ -299,7 +299,7 @@ pub fn start(n: *Node) !void {
     if (n.port == 0) return;
     const path = try std.fmt.allocPrint(gpa, "{s}/mail.log", .{n.dir});
     defer gpa.free(path);
-    n.mail.store = try .open(path, if (n.guests >= 1000) 4 << 30 else 128 << 20, sys.now());
+    n.mail.store = try .open(path, n.mail_limit, sys.now());
 }
 
 /// Works out which boxes are ours, when conversations or the month have changed.

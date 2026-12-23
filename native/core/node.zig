@@ -360,6 +360,8 @@ pub const Options = struct {
     direct: bool = false,
     /// Whether to relay for strangers. Null leaves it to the person.
     relay: ?bool = null,
+    /// How many bytes of other people's waiting messages to keep.
+    mail_limit: u64 = 128 << 20,
     /// Run as nothing but a relay, for nobody in particular.
     only_relay: bool = false,
     /// Receives what others say in the voice channel we are in. Called from any thread.
@@ -385,6 +387,7 @@ pub const Node = struct {
     mail: mail.State = .{},
     direct: bool = false,
     only_relay: bool = false,
+    mail_limit: u64 = 128 << 20,
     serials: u64 = 0,
 
     chain: chain.Chain = .{},
@@ -433,6 +436,7 @@ pub const Node = struct {
         n.direct = o.direct;
         try relay.init(n);
         n.only_relay = o.only_relay;
+        n.mail_limit = o.mail_limit;
         try n.load();
         if (o.relay) |x| n.relay.offer = x;
         if (o.port) |port| {

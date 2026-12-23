@@ -2,6 +2,9 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { rmSync } from 'node:fs'
 
+// Never let test people loose on the real relays.
+process.env.QUIKK_NO_SEEDS = '1'
+
 export interface Screen { text: string; names: string[]; field: string | null }
 
 export class Window {

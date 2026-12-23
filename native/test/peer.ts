@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// Never let test people loose on the real relays.
+process.env.QUIKK_NO_SEEDS = '1'
 export const binary = process.argv[2] ?? 'zig-out/bin/quikk-node'
 const root = mkdtempSync(join(tmpdir(), 'quikk-test-'))
 

@@ -99,6 +99,12 @@ pub fn dial(address: []const u8) !c.fd_t {
     if (@intFromEnum(c.getaddrinfo(host, port, &hints, &found)) != 0) return error.UnknownHost;
     const info = found orelse return error.UnknownHost;
     defer c.freeaddrinfo(info);
+    // A harmless looking name can lead into the network this computer is on, where a stranger
+    // has no business. Whoever means that has to write the address itself.
+    const to: *align(1) const c.sockaddr.in = @ptrCast(info.addr.?);
+    var ip: [16]u8 = undefined;
+    const isPrivate = @import("relay.zig").isPrivate;
+    if (isPrivate(ipText(&ip, to.addr)) and !isPrivate(parts.host)) return error.PrivateAddress;
 
     const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
@@ -327,6 +333,8 @@ pub const Link = struct {
 
 test "addresses" {
     try std.testing.expectEqual(47110, (try splitAddress("example.org:47110")).port);
+    // Other ways to write 127.0.0.1.
+    for ([_][]const u8{ "127.1:9", "2130706433:9", "0x7f000001:9" }) |x| try std.testing.expectError(error.PrivateAddress, dial(x));
     for ([_][]const u8{ "", ":1", "a:", "a:0", "a:99999", "a b:1", "http://a:1" }) |bad|
         try std.testing.expectError(error.BadAddress, splitAddress(bad));
 }

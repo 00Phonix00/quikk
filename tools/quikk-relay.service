@@ -1,0 +1,51 @@
+# A Quikk relay on a Linux server. Put the program at /usr/local/bin/quikk and this file in
+# /etc/systemd/system, then: systemctl enable --now quikk-relay
+[Unit]
+Description=Quikk relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/quikk --headless --port 47110 --data /var/lib/quikk-relay --storage 1024
+Restart=on-failure
+RestartSec=5
+
+# A user of its own, which can only write to its own folder.
+DynamicUser=yes
+StateDirectory=quikk-relay
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+# Nothing on this computer or its private networks, except to look up names.
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+IPAddressAllow=127.0.0.53
+
+# Other programs come first.
+Nice=10
+CPUQuota=100%
+MemoryHigh=512M
+MemoryMax=768M
+TasksMax=4096
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

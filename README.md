@@ -28,9 +28,8 @@ messages or hear calls.
 
 Relays also hold sealed messages for people who are offline, for up to 30 days.
 
-The app needs to know one relay to start with. Add it in Settings, or list it in
-`native/core/seeds.txt` before building, and every fresh install starts with it. After that the app
-learns about others by itself. Without any relay, people can still choose "Shown to friends" in
+Fresh installs start with the relays listed in `native/core/seeds.txt` when the app was built, and
+learn about others by themselves. You can also add one in Settings. Without any relay, people can still choose "Shown to friends" in
 Settings and connect directly, which shows friends their address.
 
 ## Relays
@@ -50,9 +49,11 @@ Then start it there, and let TCP port 47110 through the firewall:
 ./quikk --headless
 ```
 
+To keep it running, use the service in `tools/quikk-relay.service`.
+
 It says whether others can reach it, once it knows another relay (`--relay host:port`). `--help`
 lists the other options. A call between two people uses about 100 MB an hour, and waiting messages
-take up to 4 GB of disk space.
+take up to 4 GB of disk space, or what `--storage` says.
 
 ## Where things are
 

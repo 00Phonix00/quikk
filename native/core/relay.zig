@@ -127,6 +127,8 @@ fn askWhetherOpen(n: *Node) void {
 
 pub fn init(n: *Node) !void {
     n.relay = .{ .me = try .fromSeed(sys.randomBytes(32)) };
+    // Tests must stay among themselves.
+    if (std.c.getenv("QUIKK_NO_SEEDS") != null) return;
     var lines = std.mem.tokenizeAny(u8, @embedFile("seeds.txt"), "\r\n");
     while (lines.next()) |line| if (line[0] != '#') {
         _ = add(n, std.mem.trim(u8, line, " \t")) catch {};
