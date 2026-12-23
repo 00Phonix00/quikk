@@ -79,7 +79,7 @@ pub fn build(b: *std.Build) void {
 
     // One program per part, so they build and run side by side.
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "ring", "chain", "noise", "net", "node", "relay", "mail" }) |name| {
+    for ([_][]const u8{ "ring", "chain", "noise", "net", "node", "relay", "mail", "codec" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/core/{s}.zig", .{name})),
             .target = target,
