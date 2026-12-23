@@ -1,0 +1,204 @@
+:root {
+  --rail: #08080a;
+  --side: #0d0d10;
+  --main: #121215;
+  --raised: #1b1b20;
+  --line: #27272d;
+  --text: #ececef;
+  --muted: #92929d;
+  --accent: #e0186c;
+  --accent-ink: #ffffff;
+  --accent-text: #ff4d8d;
+  --danger: #ff7b80;
+  --alert: #d63b41;
+  --alert-ink: #ffffff;
+  --online: #2fd180;
+  --idle: #f0b429;
+  --busy: #d6555a;
+  --offline: #5d5d67;
+  --hover: color-mix(in oklab, var(--text) 4%, transparent);
+  --active: color-mix(in oklab, var(--text) 9%, transparent);
+  --scrim: rgb(0 0 0 / 0.66);
+  --shadow: 0 16px 40px rgb(0 0 0 / 0.6);
+  --display: 'Bricolage Grotesque Variable', system-ui, sans-serif;
+  --body: 'Hanken Grotesk Variable', system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --rail: #e4e4e8;
+  --side: #f0f0f3;
+  --main: #fbfbfc;
+  --raised: #ffffff;
+  --line: #d9d9df;
+  --text: #17171a;
+  --muted: #5f5f69;
+  --accent: #d11463;
+  --accent-text: #b80f57;
+  --danger: #b4262c;
+  --online: #2b8a5b;
+  --idle: #a87614;
+  --busy: #c23a40;
+  --offline: #8b8b95;
+  --scrim: rgb(0 0 0 / 0.4);
+  --shadow: 0 16px 40px rgb(0 0 0 / 0.16);
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--rail);
+  color: var(--text);
+  font: 400 15px/1.45 var(--body);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.icon-btn:hover,
+.icon-btn[aria-pressed='true'],
+.icon-btn[aria-expanded='true'] {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.icon-btn.off {
+  color: var(--danger);
+}
+
+.btn {
+  padding: 8px 16px;
+  border-radius: 9px;
+  font-weight: 650;
+  background: var(--active);
+}
+
+.btn:hover {
+  background: color-mix(in oklab, var(--text) 20%, transparent);
+}
+
+.btn.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 86%, var(--main));
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.field input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--side);
+  font-weight: 400;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 860px) {
+  /* 16px stops iOS from zooming into focused fields. */
+  input,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* The number after a name. */
+.tag {
+  color: var(--muted);
+  font-weight: 400;
+}

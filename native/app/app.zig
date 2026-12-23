@@ -1,0 +1,482 @@
+//! What the app is showing right now, and everything a person can do in it.
+const std = @import("std");
+const core = @import("core");
+const husk = @import("husk");
+const models = @import("model.zig");
+const kit = @import("kit.zig");
+const markdown = @import("markdown.zig");
+const views = @import("views.zig");
+const chat = @import("chat.zig");
+const dialogs = @import("dialogs.zig");
+const sound = @import("sound.zig");
+const gpa = std.heap.c_allocator;
+const Ui = kit.Ui;
+const Buffer = kit.Buffer;
+pub const Hash = models.Hash;
+const same = models.same;
+
+pub var node: *core.node.Node = undefined;
+pub var model: models.Model = undefined;
+/// Lives until the next picture.
+var frame: std.heap.ArenaAllocator = .init(gpa);
+pub fn arena() std.mem.Allocator {
+    return frame.allocator();
+}
+
+/// Set from any thread when the node has news.
+var stale: std.atomic.Value(bool) = .init(true);
+pub fn news(_: []const u8) void {
+    stale.store(true, .release);
+    husk.redraw();
+}
+
+/// A conversation: with one person, or a channel of a server.
+pub const Place = struct {
+    peer: ?Hash = null,
+    space: Hash = @splat(0),
+    id: [40]u8 = @splat(0),
+    len: u8 = 0,
+
+    pub fn direct(peer: Hash) Place {
+        return .{ .peer = peer };
+    }
+    pub fn channel(space: Hash, id: []const u8) Place {
+        var p: Place = .{ .space = space, .len = @intCast(@min(id.len, 40)) };
+        @memcpy(p.id[0..p.len], id[0..p.len]);
+        return p;
+    }
+    pub fn name(p: *const Place) []const u8 {
+        return p.id[0..p.len];
+    }
+    pub fn key(p: *const Place) []const u8 {
+        const hex = std.fmt.bytesToHex(p.peer orelse p.space, .lower);
+        return (if (p.peer != null) std.fmt.allocPrint(arena(), "dm:{s}", .{&hex}) else std.fmt.allocPrint(arena(), "{s}.{s}", .{ &hex, p.name() })) catch "";
+    }
+    pub fn eql(a: *const Place, b: Place) bool {
+        if (a.peer) |x| return if (b.peer) |y| same(x, y) else false;
+        return b.peer == null and same(a.space, b.space) and std.mem.eql(u8, a.name(), b.name());
+    }
+};
+
+pub const Popover = struct {
+    kind: union(enum) { profile: Hash, emoji: ?Hash, search, pins },
+    anchor: kit.Rect,
+    fresh: bool = true,
+};
+pub const Dialog = union(enum) { settings, switcher, friend, server, invite: Hash, channel: struct { space: Hash, category: []const u8 } };
+
+pub var server: ?Hash = null;
+pub var place: ?Place = null;
+pub var last_place: std.AutoHashMapUnmanaged(Hash, Place) = .empty;
+pub var popover: ?Popover = null;
+pub var dialog: ?Dialog = null;
+pub var notice: []const u8 = "";
+pub var members_open = true;
+pub var collapsed: std.AutoHashMapUnmanaged(u64, void) = .empty;
+pub var voice: ?Place = null;
+pub var muted = false;
+pub var deafened = false;
+pub var reply_to: ?Hash = null;
+pub var editing: ?Hash = null;
+/// Where unread messages began when the conversation was opened.
+pub var opened_at: i64 = 0;
+var drafts: std.StringHashMapUnmanaged(*Buffer) = .empty;
+
+pub var my_name: []const u8 = "";
+pub var my_bio: []const u8 = "";
+pub var light = false;
+var last_read: std.StringArrayHashMapUnmanaged(i64) = .empty;
+var opened: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
+
+// ---------------------------------------------------------------- start and drawing
+
+const Prefs = struct {
+    theme: []const u8 = "dark",
+    name: []const u8 = "",
+    bio: []const u8 = "",
+    lastRead: std.json.ArrayHashMap(i64) = .{},
+    opened: []const []const u8 = &.{},
+};
+
+pub fn start(n: *core.node.Node) void {
+    node = n;
+    model = .{ .node = n, .me = n.me.id() };
+    if (std.json.parseFromSlice(Prefs, gpa, n.prefs, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })) |parsed| {
+        const p = parsed.value; // kept for good
+        light = std.mem.eql(u8, p.theme, "light");
+        if (core.chain.validName(p.name)) my_name = p.name;
+        my_bio = p.bio;
+        last_read = p.lastRead.map;
+        for (p.opened) |x| opened.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
+    } else |_| {}
+    if (my_name.len == 0) dialogs.open(.settings);
+}
+
+fn save() void {
+    const a = arena();
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (opened.keys()) |k| ids.append(a, a.dupe(u8, &std.fmt.bytesToHex(k, .lower)) catch return) catch return;
+    const p: Prefs = .{ .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .lastRead = .{ .map = last_read }, .opened = ids.items };
+    _ = run("prefs", .{ .value = json(p) });
+}
+
+var theme_shown: ?bool = null;
+
+pub fn draw(u: *Ui) void {
+    _ = frame.reset(.{ .retain_with_limit = 256 << 10 });
+    if (stale.swap(false, .acq_rel)) sync();
+    if (theme_shown != light) {
+        kit.useTheme(u, light);
+        husk.setTheme(light, kit.c.rail);
+        theme_shown = light;
+    }
+    if (u.is("findChat:")) {
+        if (dialog != null and dialog.? == .switcher) closeDialog(u) else dialogs.open(.switcher);
+    }
+    if (popover != null and u.is("cancelOperation:")) closePopover(u);
+    if (dialog != null and u.is("cancelOperation:")) closeDialog(u);
+
+    u.c.rect(.{ .x = 0, .y = 0, .w = u.w, .h = u.h }, kit.c.main);
+    views.rail(u, .{ .x = 0, .y = 0, .w = 76, .h = u.h });
+    views.sidebar(u, .{ .x = 76, .y = 0, .w = 256, .h = u.h });
+    views.main(u, .{ .x = 332, .y = 0, .w = u.w - 332, .h = u.h });
+    if (popover != null) dialogs.drawPopover(u);
+    if (dialog != null) dialogs.draw(u);
+    if (notice.len > 0) dialogs.drawNotice(u);
+}
+
+/// Whether anything is open above the page.
+pub fn covered() bool {
+    return popover != null or dialog != null;
+}
+pub fn closePopover(u: *Ui) void {
+    popover = null;
+    u.focus = 0;
+}
+pub fn closeDialog(u: *Ui) void {
+    dialog = null;
+    u.focus = 0;
+}
+
+fn sync() void {
+    model.sync(my_name, my_bio);
+    chat.forget();
+    // Being in a space means introducing yourself in it.
+    if (my_name.len > 0) for (model.spaces.items) |s| {
+        const known = s.profiles.get(model.me);
+        if (known == null or !std.mem.eql(u8, known.?.name, my_name) or !std.mem.eql(u8, known.?.bio, my_bio))
+            _ = post(s.id, .{ .t = "profile", .name = my_name, .bio = my_bio });
+    };
+    // A server that just finished loading opens on its first channel.
+    if (server != null and place == null) openServer(server.?);
+}
+
+// ---------------------------------------------------------------- asking the node
+
+pub fn json(v: anytype) []const u8 {
+    return std.json.Stringify.valueAlloc(arena(), v, .{ .emit_null_optional_fields = false }) catch "{}";
+}
+
+pub fn explain(e: anyerror) []const u8 {
+    return switch (e) {
+        error.BadCode => "That code is not complete. Copy all of it and try again.",
+        error.ThatIsYou => "That is your own code. Send it to somebody else.",
+        error.BadHandle => "Use 2 to 20 letters, numbers or underscores.",
+        error.HandleTaken => "Somebody already has that name and number.",
+        error.AlreadyCertified => "You already have a certified name.",
+        error.BadAddress => "Write it like example.org:47110.",
+        error.TooLong => "That is too long to send.",
+        error.NoRelay => "No relay is connected, so friends could not reach you. Add one in Settings, or connect directly there.",
+        else => std.fmt.allocPrint(gpa, "Something went wrong ({t}).", .{e}) catch "Something went wrong.",
+    };
+}
+
+pub fn ask(command: []const u8, args: anytype) ![]const u8 {
+    return node.call(arena(), command, json(args));
+}
+
+/// Like `ask`, but shows any problem in the notice bar.
+pub fn run(command: []const u8, args: anytype) ?[]const u8 {
+    return ask(command, args) catch |e| {
+        notice = explain(e);
+        return null;
+    };
+}
+
+pub fn post(space: Hash, content: anytype) bool {
+    return run("post", .{ .space = &std.fmt.bytesToHex(space, .lower), .body = json(content) }) != null;
+}
+
+fn postHere(content: anytype) bool {
+    const s = here() orelse return false;
+    return post(s.id, content);
+}
+fn hexOf(h: Hash) []const u8 {
+    return arena().dupe(u8, &std.fmt.bytesToHex(h, .lower)) catch "";
+}
+
+// ---------------------------------------------------------------- where we are
+
+pub fn spaceOf(p: Place) ?*models.Space {
+    return if (p.peer) |x| model.direct(x) else model.space(p.space);
+}
+pub fn here() ?*models.Space {
+    return spaceOf(place orelse return null);
+}
+pub fn channelHere() ?*models.Channel {
+    const p = place orelse return null;
+    if (p.peer != null) return null;
+    return (model.space(p.space) orelse return null).channel(p.name());
+}
+pub fn messagesOf(p: Place) []*models.Message {
+    const s = spaceOf(p) orelse return &.{};
+    if (p.peer != null) return s.direct;
+    return (s.channel(p.name()) orelse return &.{}).messages;
+}
+pub fn find(id: Hash) ?*models.Message {
+    for (messagesOf(place orelse return null)) |m| if (same(m.id, id)) return m;
+    return null;
+}
+
+pub const Unread = struct { any: bool = false, pings: usize = 0 };
+pub fn unread(p: Place) Unread {
+    const since = last_read.get(p.key()) orelse 0;
+    const list = messagesOf(p);
+    const handle = myHandle();
+    var out: Unread = .{};
+    var i = list.len;
+    while (i > 0) {
+        i -= 1;
+        const m = list[i];
+        if (m.at <= since) break;
+        if (same(m.author, model.me)) continue;
+        out.any = true;
+        if (p.peer != null or markdown.mentions(m.text, handle)) out.pings += 1;
+    }
+    return out;
+}
+pub fn markRead(p: Place) void {
+    const list = messagesOf(p);
+    if (list.len == 0) return;
+    const key = p.key();
+    if (last_read.get(key)) |at| if (at >= list[list.len - 1].at) return;
+    // Somebody else's clock can be ahead of ours.
+    const at = @max(core.sys.now(), list[list.len - 1].at);
+    const got = last_read.getOrPut(gpa, key) catch return;
+    if (!got.found_existing) got.key_ptr.* = gpa.dupe(u8, key) catch return;
+    got.value_ptr.* = at;
+    save();
+}
+
+pub fn draft(p: Place) *Buffer {
+    const key = p.key();
+    const got = drafts.getOrPut(gpa, key) catch unreachable;
+    if (!got.found_existing) {
+        got.key_ptr.* = gpa.dupe(u8, key) catch unreachable;
+        got.value_ptr.* = gpa.create(Buffer) catch unreachable;
+        got.value_ptr.*.* = .empty;
+    }
+    return got.value_ptr.*;
+}
+
+pub fn me() models.Person {
+    return model.person(model.me);
+}
+pub fn myHandle() []const u8 {
+    return handleOf(me());
+}
+pub fn handleOf(p: models.Person) []const u8 {
+    return std.fmt.allocPrint(arena(), "{s}#{s}", .{ p.name, &p.tag }) catch "";
+}
+/// Finds who "Name#0000" means. The number belongs to the key, so it still finds somebody
+/// who has changed their name, unless two people share it.
+pub fn byHandle(handle: []const u8) ?models.Person {
+    const tag = handle[handle.len - 4 ..];
+    var found: ?models.Person = null;
+    var many = false;
+    var it = model.people.valueIterator();
+    while (it.next()) |p| if (std.mem.eql(u8, &p.tag, tag)) {
+        if (std.ascii.eqlIgnoreCase(p.name, handle[0 .. handle.len - 5])) return p.*;
+        many = found != null;
+        found = p.*;
+    };
+    return if (many) null else found;
+}
+
+/// People we have talked to directly, most recent first.
+pub fn conversations() []Hash {
+    var out: std.ArrayList(Hash) = .empty;
+    for (model.spaces.items) |s| if (s.peer) |p| if (s.direct.len > 0 or opened.contains(p)) out.append(arena(), p) catch {};
+    const Order = struct {
+        fn last(p: Hash) i64 {
+            const s = model.direct(p) orelse return 0;
+            return if (s.direct.len > 0) s.direct[s.direct.len - 1].at else 0;
+        }
+        fn before(_: void, a: Hash, b: Hash) bool {
+            return last(a) > last(b);
+        }
+    };
+    std.mem.sort(Hash, out.items, {}, Order.before);
+    return out.items;
+}
+
+// ---------------------------------------------------------------- moving around
+
+fn show(p: ?Place) void {
+    if (p) |new| {
+        if (place) |old| if (old.eql(new)) return;
+        opened_at = last_read.get(new.key()) orelse 0;
+    }
+    place = p;
+    reply_to = null;
+    editing = null;
+    chat.arrive();
+}
+pub fn openHome() void {
+    server = null;
+    show(null);
+}
+pub fn openServer(id: Hash) void {
+    const s = model.space(id) orelse return;
+    server = id;
+    if (last_place.get(id)) |p| if (s.channel(p.name()) != null) return show(p);
+    show(if (s.firstText()) |c| Place.channel(id, c.id) else null);
+}
+pub fn openChannel(space: Hash, id: []const u8) void {
+    server = space;
+    const p = Place.channel(space, id);
+    last_place.put(gpa, space, p) catch {};
+    show(p);
+}
+pub fn openDirect(peer: Hash) void {
+    if (model.direct(peer) == null) {
+        _ = run("message", .{ .id = hexOf(peer) }) orelse return;
+        sync();
+    }
+    if (!opened.contains(peer)) {
+        opened.put(gpa, peer, {}) catch {};
+        save();
+    }
+    server = null;
+    show(.direct(peer));
+}
+
+// ---------------------------------------------------------------- doing things
+
+pub fn send(text: []const u8) bool {
+    const p = place orelse return false;
+    const reply: ?[]const u8 = if (reply_to) |r| hexOf(r) else null;
+    if (!postHere(.{ .t = "msg", .text = text, .channel = if (p.peer == null) @as(?[]const u8, p.name()) else null, .reply = reply })) return false;
+    reply_to = null;
+    chat.toEnd();
+    return true;
+}
+pub fn edit(m: *const models.Message, text: []const u8) void {
+    if (!std.mem.eql(u8, text, m.text)) _ = postHere(.{ .t = "edit", .target = hexOf(m.id), .text = text });
+}
+pub fn remove(id: Hash) void {
+    _ = postHere(.{ .t = "delete", .target = hexOf(id) });
+}
+pub fn react(m: *const models.Message, emoji: []const u8) void {
+    _ = postHere(.{ .t = "react", .target = hexOf(m.id), .emoji = emoji, .on = !m.reacted(emoji, model.me) });
+}
+pub fn pin(m: *const models.Message) void {
+    _ = postHere(.{ .t = "pin", .target = hexOf(m.id), .on = !m.pinned });
+}
+
+fn newId() []const u8 {
+    return arena().dupe(u8, &std.fmt.bytesToHex(core.sys.randomBytes(8), .lower)) catch "";
+}
+pub fn createServer(name: []const u8) void {
+    const answer = run("create", .{ .name = name }) orelse return;
+    const r = std.json.parseFromSliceLeaky(struct { space: []const u8 }, arena(), answer, .{}) catch return;
+    const space = core.sys.unhex(32, r.space) catch return;
+    const texts, const voices, const general = .{ newId(), newId(), newId() };
+    if (!post(space, .{ .t = "server", .name = name })) return;
+    if (!post(space, .{ .t = "category", .id = texts, .name = "Text" })) return;
+    if (!post(space, .{ .t = "category", .id = voices, .name = "Voice" })) return;
+    if (!post(space, .{ .t = "channel", .id = general, .category = texts, .name = "general", .kind = "text" })) return;
+    if (!post(space, .{ .t = "channel", .id = newId(), .category = voices, .name = "Lounge", .kind = "voice" })) return;
+    sync();
+    openChannel(space, general);
+}
+pub fn createChannel(space: Hash, category: []const u8, name: []const u8, is_voice: bool) void {
+    const id = newId();
+    if (!post(space, .{ .t = "channel", .id = id, .category = category, .name = name, .kind = if (is_voice) "voice" else "text" })) return;
+    _ = collapsed.remove(kit.id(.{ &space, category }));
+    sync();
+    openChannel(space, id);
+}
+
+/// Accepts a friend or server code. Returns what is wrong with it, if anything.
+pub fn accept(code: []const u8) ?[]const u8 {
+    const answer = ask("accept", .{ .code = code }) catch |e| return explain(e);
+    const r = std.json.parseFromSliceLeaky(struct { id: []const u8, space: ?[]const u8 = null }, arena(), answer, .{}) catch return null;
+    sync();
+    if (r.space) |s| openServer(core.sys.unhex(32, s) catch return null) else openDirect(core.sys.unhex(32, r.id) catch return null);
+    return null;
+}
+pub fn invite(space: ?Hash) []const u8 {
+    const answer = run("invite", .{ .space = if (space) |s| hexOf(s) else "" }) orelse return "";
+    const r = std.json.parseFromSliceLeaky(struct { code: []const u8 }, arena(), answer, .{}) catch return "";
+    return gpa.dupe(u8, r.code) catch "";
+}
+
+pub fn setProfile(name: []const u8, bio: []const u8) void {
+    my_name = gpa.dupe(u8, name) catch return;
+    my_bio = gpa.dupe(u8, bio) catch return;
+    save();
+    sync();
+}
+pub fn setLight(on: bool) void {
+    light = on;
+    save();
+    husk.redraw();
+}
+
+pub fn toggleMute() void {
+    muted = !muted;
+    if (!muted) deafened = false;
+    tellSound();
+}
+fn tellSound() void {
+    sound.muted.store(muted, .monotonic);
+    sound.deafened.store(deafened, .monotonic);
+}
+
+pub fn joinVoice(p: Place) void {
+    if (voice) |*v| if (v.eql(p)) return;
+    if (run("voice", .{ .space = hexOf(p.space), .id = p.name() }) == null) return;
+    if (voice == null) sound.start(.{ .send = sendSound, .changed = husk.redraw, .pretend = husk.testing });
+    voice = p;
+}
+pub fn leaveVoice() void {
+    _ = run("voice", .{ .id = "" });
+    sound.stop();
+    voice = null;
+}
+fn sendSound(packet: []const u8) void {
+    node.speak(packet);
+}
+pub fn hear(from: Hash, packet: []const u8) void {
+    sound.hear(from, packet);
+}
+pub fn speaking(who: Hash) bool {
+    return sound.speaking(if (same(who, model.me)) null else who);
+}
+pub fn voiceNote() []const u8 {
+    return switch (sound.trouble.load(.monotonic)) {
+        .none => "",
+        .no_device => "Quikk can't use your microphone and speakers.",
+        .no_microphone => "Quikk hears nothing. Allow the microphone in System Settings, under Privacy & Security.",
+    };
+}
+pub fn inVoice(p: Place) []models.Person {
+    return model.inVoice(arena(), core.node.Room.init(p.space, p.name()) catch return &.{});
+}
+/// Deafening also mutes, because nobody expects a reply from someone who can't hear.
+pub fn toggleDeafen() void {
+    deafened = !deafened;
+    muted = deafened;
+    tellSound();
+}

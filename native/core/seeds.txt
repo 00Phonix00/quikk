@@ -1,0 +1,3 @@
+# Relays that a fresh install knows about, one address per line, such as relay.example.org:47110.
+# Anybody can run one: quikk-node <data folder>, on a computer that can be reached from outside.
+# With none listed, the first invite code somebody accepts brings the relays it knows.

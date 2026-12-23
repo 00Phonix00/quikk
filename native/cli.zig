@@ -1,0 +1,64 @@
+//! A node without a window. Reads `command {json}` lines and prints JSON lines, which is
+//! handy for tests and for keeping a node running on a computer that is always on.
+//!
+//! When it can be reached from outside it also relays for people who cannot connect directly.
+//!
+//!   quikk-node <data folder> [port, or none to only call others]
+const std = @import("std");
+const core = @import("core");
+
+var out_lock: core.sys.Mutex = .{};
+
+fn print(text: []const u8) void {
+    out_lock.lock();
+    defer out_lock.unlock();
+    _ = std.c.write(1, text.ptr, text.len);
+    _ = std.c.write(1, "\n", 1);
+}
+
+fn hear(from: [32]u8, sound: []const u8) void {
+    var buf: [4096]u8 = undefined;
+    print(std.fmt.bufPrint(&buf, "{{\"type\":\"sound\",\"from\":\"{s}\",\"data\":\"{x}\"}}", .{ &core.sys.hex(from), sound }) catch return);
+}
+
+pub fn main(init: std.process.Init.Minimal) !void {
+    const gpa = core.sys.gpa;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    const args = try init.args.toSlice(arena.allocator());
+    if (args.len < 2) {
+        std.debug.print("usage: quikk-node <data folder> [port, or none]\n", .{});
+        std.process.exit(2);
+    }
+    const port: ?u16 = if (args.len < 3) core.node.default_port else if (std.mem.eql(u8, args[2], "none")) null else try std.fmt.parseInt(u16, args[2], 10);
+    const node = try core.node.Node.start(.{ .dir = args[1], .port = port, .guests = 1000, .direct = port != null, .hear = hear, .emit = print });
+
+    var line: std.ArrayList(u8) = .empty;
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        const n = std.c.read(0, &buf, buf.len);
+        // With no input, as when run as a service, just keep the node going.
+        if (n <= 0) while (true) core.sys.sleepMs(60_000);
+        for (buf[0..@intCast(n)]) |ch| {
+            if (ch != '\n') {
+                try line.append(gpa, ch);
+                continue;
+            }
+            defer line.clearRetainingCapacity();
+            var a: std.heap.ArenaAllocator = .init(gpa);
+            defer a.deinit();
+            const text = std.mem.trim(u8, line.items, " \r");
+            if (text.len == 0) continue;
+            const cut = std.mem.indexOfScalar(u8, text, ' ') orelse text.len;
+            const rest = std.mem.trim(u8, text[cut..], " ");
+            if (std.mem.eql(u8, text[0..cut], "speak")) {
+                node.speak(rest);
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            if (node.call(a.allocator(), text[0..cut], if (rest.len > 0) rest else "{}")) |reply|
+                print(try std.fmt.allocPrint(a.allocator(), "{{\"type\":\"reply\",\"ok\":{s}}}", .{reply}))
+            else |e|
+                print(try std.fmt.allocPrint(a.allocator(), "{{\"type\":\"reply\",\"error\":\"{t}\"}}", .{e}));
+        }
+    }
+}

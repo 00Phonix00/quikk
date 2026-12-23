@@ -1,0 +1,89 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Defaults to safe") orelse .safe;
+    const testing = b.option(bool, "testing", "Add the test driver to the app window") orelse false;
+
+    const core = b.createModule(.{
+        .root_source_file = b.path("native/core/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
+    const node = b.addExecutable(.{ .name = "quikk-node", .root_module = b.createModule(.{
+        .root_source_file = b.path("native/cli.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = core }},
+    }) });
+    const node_step = b.step("node", "Build the node without a window");
+    node_step.dependOn(&b.addInstallArtifact(node, .{}).step);
+
+    const options = b.addOptions();
+    options.addOption(bool, "testing", testing);
+    const husk = b.createModule(.{
+        .root_source_file = b.path("native/husk/husk.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "options", .module = options.createModule() }},
+    });
+    for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox" }) |f| husk.linkFramework(f, .{});
+    husk.linkSystemLibrary("objc", .{});
+
+    const app = b.addExecutable(.{ .name = "Quikk", .root_module = b.createModule(.{
+        .root_source_file = b.path("native/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "husk", .module = husk } },
+    }) });
+    const bundle = if (testing) "QuikkTest.app/Contents" else "Quikk.app/Contents";
+    const install = b.getInstallStep();
+    const parts = [_]*std.Build.Step{
+        &b.addInstallArtifact(app, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("{s}/MacOS", .{bundle}) } } }).step,
+        &b.addInstallFile(b.path("native/Info.plist"), b.fmt("{s}/Info.plist", .{bundle})).step,
+        &b.addInstallFile(b.path("native/Quikk.icns"), b.fmt("{s}/Resources/Quikk.icns", .{bundle})).step,
+    };
+    // Signed without a developer account, which is enough to run it on the Mac that built it.
+    const sign = b.addSystemCommand(&.{ "/usr/bin/codesign", "--force", "--sign", "-" });
+    sign.addDirectoryArg(.{ .relative = .{ .base = .install_prefix, .sub_path = if (testing) "QuikkTest.app" else "Quikk.app" } });
+    sign.has_side_effects = true;
+    for (parts) |p| sign.step.dependOn(p);
+    install.dependOn(&sign.step);
+
+    // One program per part, so they build and run side by side.
+    const test_step = b.step("test", "Run the unit tests");
+    for ([_][]const u8{ "ring", "chain", "noise", "net", "node", "relay", "mail" }) |name| {
+        const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("native/core/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }) });
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
+    for ([_][]const u8{ "path", "canvas" }) |name| {
+        const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("native/husk/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }) });
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
+    for ([_][]const u8{ "model", "markdown", "sound" }) |name| {
+        const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("native/app/{s}.zig", .{name})),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "core", .module = core }},
+        }) });
+        if (std.mem.eql(u8, name, "sound")) t.root_module.linkFramework("AudioToolbox", .{});
+        test_step.dependOn(&b.addRunArtifact(t).step);
+    }
+}
