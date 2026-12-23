@@ -135,6 +135,7 @@ fn act(u: *Ui, p: *Page, label: []const u8, o: kit.ButtonOptions) bool {
 pub fn draw(u: *Ui) void {
     switch (app.dialog.?) {
         .settings => settings(u),
+        .relay => askToRelay(u),
         .switcher => switcher(u),
         .friend => {
             var p = begin(u, "Add a friend");
@@ -234,6 +235,64 @@ fn channel(u: *Ui, space: app.Hash, category: []const u8) void {
     finish(u, p);
 }
 
+// ---------------------------------------------------------------- relaying for others
+
+fn costs(u: *Ui, p: *Page) void {
+    for ([_][2][]const u8{
+        .{ "Internet", "About 100 MB an hour while two people have a call through it. Messages use very little." },
+        .{ "Storage", "Up to 128 MB, for messages to people who are offline." },
+        .{ "Your address", "Your IP address becomes public as a relay, without your name." },
+        .{ "Always on", "It relays only while Quikk is open." },
+    }) |x| {
+        title_(u, p, x[0]);
+        p.y -= 4;
+        say(u, p, x[1], kit.c.muted);
+        p.y += 12;
+    }
+}
+
+fn askToRelay(u: *Ui) void {
+    var p = begin(u, "Help others connect?");
+    say(u, &p, "Others can reach this computer, so it could be a relay. Relays pass on messages and calls for people who can't connect directly. They can't read or hear them.", kit.c.text);
+    p.y += 18;
+    costs(u, &p);
+    p.y += 6;
+    const yes, const no = .{ "Be a relay", "No thanks" };
+    const w = kit.buttonWidth(u, yes);
+    var answer: ?bool = null;
+    if (kit.button(u, id(.{"relay-yes"}), yes, .{ .x = p.x + p.w - w, .y = p.y, .w = w, .h = kit.button_height }, .{ .kind = .primary })) answer = true;
+    const nw = kit.buttonWidth(u, no);
+    if (kit.button(u, id(.{"relay-no"}), no, .{ .x = p.x + p.w - w - 10 - nw, .y = p.y, .w = nw, .h = kit.button_height }, .{})) answer = false;
+    p.y += kit.button_height + 14;
+    say(u, &p, "You can change this in Settings.", kit.c.muted);
+    finish(u, p);
+    if (answer) |on| {
+        app.setRelaying(on);
+        app.closeDialog(u);
+    }
+}
+
+/// The same choice in Settings, with how it is going.
+fn relaying(u: *Ui, p: *Page) void {
+    const m = &app.model;
+    const on = m.offer == true;
+    title_(u, p, "Relay for others");
+    var hit = false;
+    const w = kit.radio(u, id(.{"relay-off"}), "Don't relay", p.x, p.y, !on, &hit);
+    if (hit) app.setRelaying(false);
+    _ = kit.radio(u, id(.{"relay-on"}), "Be a relay", p.x + w + 18, p.y, on, &hit);
+    if (hit and !on) app.setRelaying(true);
+    p.y += kit.line_height + 6;
+    const state = switch (m.reach) {
+        .open => if (on) print("Working. {d} {s} connected through this computer.", .{ m.guests, plural(m.guests, "other is", "others are") }) else "Others can reach this computer, so it can be a relay.",
+        .closed => print("Others can't reach this computer. To be a relay, let TCP port {d} through your router and firewall.", .{m.port}),
+        .unknown => "Quikk checks whether this computer can be a relay once it is connected to one.",
+    };
+    say(u, p, state, kit.c.muted);
+    if (on) say(u, p, "Uses about 100 MB an hour for a call between two people, and up to 128 MB of storage. Your IP address is public, without your name.", kit.c.muted);
+    p.y += 18;
+}
+
 // ---------------------------------------------------------------- settings
 
 fn settings(u: *Ui) void {
@@ -331,6 +390,7 @@ fn settings(u: *Ui) void {
 }
 
 fn summary(u: *Ui, p: *Page) void {
+    relaying(u, p);
     const m = &app.model;
     say(u, p, print("Connected to {d} {s} and {d} {s}. Chain has {d} {s}.", .{ m.links, plural(m.links, "person", "people"), m.relays, plural(m.relays, "relay", "relays"), m.height, plural(m.height, "block", "blocks") }), kit.c.muted);
 }

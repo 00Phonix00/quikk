@@ -16,6 +16,7 @@ const net = @import("net.zig");
 const noise = @import("noise.zig");
 const mail = @import("mail.zig");
 const nodes = @import("node.zig");
+const options = @import("options");
 const Node = nodes.Node;
 const Peer = nodes.Peer;
 const Blake3 = std.crypto.hash.Blake3;
@@ -62,6 +63,8 @@ const Known = struct {
     checking: bool = false,
     /// Until then it is not used as the front, because it kept others from us.
     shunned_until: i64 = 0,
+    /// It answers, but its owner does not want it used as a relay.
+    refuses: bool = false,
 };
 
 /// Two links that this node joins together for others.
@@ -93,7 +96,34 @@ pub const State = struct {
     stale: bool = true,
     /// Where others managed to call us back, found out without anybody setting it up.
     public: []const u8 = "",
+    /// Whether strangers may use this computer as a relay. Null until somebody has decided.
+    offer: ?bool = null,
+    /// Whether others can call us, as far as another node could tell.
+    reach: enum { unknown, closed, open } = .unknown,
+    asked_at: i64 = 0,
 };
+
+pub fn offers(n: *Node) bool {
+    return n.relay.offer == true;
+}
+
+/// Starts or stops relaying for strangers.
+pub fn setOffer(n: *Node, on: bool) void {
+    n.relay.offer = on;
+    n.save();
+    askWhetherOpen(n);
+    // Those who relied on us find somebody else.
+    if (!on) for (n.peers.items) |p| if (p.network and !p.link.outgoing) p.link.close();
+    n.emitState();
+}
+
+/// Has the nodes that know our address anyway try to call us.
+fn askWhetherOpen(n: *Node) void {
+    n.relay.asked_at = sys.now();
+    if (n.port == 0) return;
+    for (n.peers.items) |p| if (p.network and p.ready and p.link.outgoing and !p.hidden)
+        Node.send(p, .{ .t = "port", .port = n.port, .relay = offers(n) });
+}
 
 pub fn init(n: *Node) !void {
     n.relay = .{ .me = try .fromSeed(sys.randomBytes(32)) };
@@ -276,11 +306,11 @@ fn announceAll(n: *Node) void {
     refresh(n);
     var front: ?*Peer = null;
     var others = false;
-    for (n.peers.items) |p| if (p.network and p.link.outgoing and p.ready) {
+    for (n.peers.items) |p| if (p.network and p.link.outgoing and p.ready and p.relay) {
         if (p.hidden) others = true else front = p;
     };
     const only = if (front) |f| !others and alone(n, f) else false;
-    for (n.peers.items) |p| if (p.network and p.link.outgoing and p.ready) announce(n, p, n.direct or p.hidden or only);
+    for (n.peers.items) |p| if (p.network and p.link.outgoing and p.ready and p.relay) announce(n, p, n.direct or p.hidden or only);
 }
 
 /// What a relay's owner may want to see. No names or tags.
@@ -356,6 +386,9 @@ pub fn tick(n: *Node) void {
     announceAll(n);
     mail.tick(n);
     const now = sys.now();
+    for (n.peers.items) |p| if (p.try_back) tryBack(n, p) catch {};
+    // The port may have been opened in the meantime.
+    if (offers(n) and n.relay.reach != .open and now - n.relay.asked_at > 5 * 60 * 1000) askWhetherOpen(n);
     for (n.relay.homes.items) |x| if (n.relay.known.getPtr(x)) |k| {
         if (k.fails <= 5) k.wanted_until = @max(k.wanted_until, now + 5000);
     };
@@ -367,10 +400,16 @@ pub fn tick(n: *Node) void {
             if (front == null) front = p else p.link.close();
             continue;
         }
+        const wanted = (n.relay.known.get(p.address) orelse Known{}).wanted_until >= now;
+        if (p.ready and !p.relay) {
+            // No use as a relay, but somebody may be there.
+            if (!wanted and !inUse(n, p)) p.link.close();
+            continue;
+        }
         links += 1;
         if (p.hidden and p.ready) back = p;
         // Extra links go once nobody is behind them any more.
-        if (links > wanted_links and (n.relay.known.get(p.address) orelse Known{}).wanted_until < now and !inUse(n, p)) p.link.close();
+        if (links > wanted_links and !wanted and !inUse(n, p)) p.link.close();
     };
     var dialing: usize = 0;
     for (n.relay.known.values()) |k| dialing += @intFromBool(k.dialing);
@@ -400,6 +439,7 @@ fn pick(n: *Node, now: i64, what: enum { front, any, wanted }, front: ?*Peer, ar
         const again = if (front) |f| std.mem.eql(u8, address, f.address) else false;
         if (again and !around) continue;
         if (k.wanted_until < now and (what == .wanted or again)) continue;
+        if (k.refuses and k.shunned_until > now and (what == .front or k.wanted_until < now)) continue;
         if (best) |b| {
             const other = n.relay.known.values()[b];
             // First the places where somebody may be.
@@ -490,6 +530,20 @@ pub fn ready(n: *Node, p: *Peer) void {
         if (p.port != 0) tryBack(n, p) catch {};
         return;
     }
+    if (n.relay.known.getPtr(p.address)) |k| k.refuses = !p.relay;
+    if (!p.relay) {
+        if (n.relay.known.getPtr(p.address)) |k| {
+            k.good = 0;
+            k.shunned_until = sys.now() + 10 * 60 * 1000;
+        }
+        for (n.relay.homes.items, 0..) |x, i| if (std.mem.eql(u8, x, p.address)) {
+            gpa.free(n.relay.homes.swapRemove(i));
+            break;
+        };
+        n.save();
+        if (!n.direct and !p.hidden) p.link.close();
+        return;
+    }
     if (n.relay.known.getPtr(p.address)) |k| {
         k.good = sys.now();
         k.fails = 0;
@@ -515,9 +569,13 @@ fn tellFriends(n: *Node) void {
 
 /// Checks whether a node that called us can be called too, so nobody has to say so.
 fn tryBack(n: *Node, p: *Peer) !void {
+    // Not too often, but never forgotten either.
+    p.try_back = sys.now() - p.tried_back < 2000;
+    if (p.try_back) return;
+    p.tried_back = sys.now();
     const address = try std.fmt.allocPrint(gpa, "{s}:{d}", .{ p.ip, p.port });
     errdefer gpa.free(address);
-    (try std.Thread.spawn(.{}, callBack, .{ n, address, p.id() })).detach();
+    (try std.Thread.spawn(.{}, callBack, .{ n, address, p.id(), p.relay })).detach();
 }
 
 /// Makes sure that a node answers at this address, and returns who it is.
@@ -539,12 +597,18 @@ fn probe(address: []const u8) !Hash {
     return link.session.peer;
 }
 
-fn callBack(n: *Node, address: []u8, id: Hash) void {
+fn callBack(n: *Node, address: []u8, id: Hash, relays: bool) void {
     defer gpa.free(address);
-    const found = probe(address) catch return;
-    if (!std.mem.eql(u8, &found, &id)) return;
+    const found: ?Hash = probe(address) catch null;
+    const works = found != null and std.mem.eql(u8, &found.?, &id);
     n.lock.lock();
     defer n.lock.unlock();
+    // Only they need to know, unless they relay for others.
+    if (!works or !relays) {
+        for (n.peers.items) |p| if (p.network and p.ready and !p.link.outgoing and std.mem.eql(u8, &p.id(), &id))
+            Node.send(p, .{ .t = "public", .address = if (works) address else "" });
+        return;
+    }
     const fresh = !n.relay.known.contains(address);
     const k = add(n, address) catch return;
     k.good = sys.now();
@@ -567,15 +631,42 @@ pub fn handle(n: *Node, p: *Peer, w: nodes.Wire) !bool {
             return std.mem.eql(u8, a, b);
         }
     }.is;
+    // Without its owner's consent this computer does nothing for strangers.
+    if (!p.link.outgoing and !offers(n)) {
+        for ([_][]const u8{ "meet", "boxes", "leave", "fetch" }) |x| if (is(w.t, x)) return true;
+        const ours = is(w.t, "knock") and n.direct and answersTo(n, sys.unhex(32, w.tag) catch @splat(0));
+        if ((is(w.t, "knock") and !ours) or is(w.t, "via")) {
+            Node.send(p, .{ .t = "shut", .id = w.id });
+            return true;
+        }
+    }
     if (is(w.t, "nodes")) {
         if (w.nodes.len > 100) return error.TooLong;
         for (w.nodes) |x| {
             const parts = try net.splitAddress(x);
             if (!isPrivate(parts.host) or isPrivate(p.ip)) (add(n, x) catch continue).hinted = false;
         }
+    } else if (is(w.t, "port")) {
+        if (p.link.outgoing) return true;
+        p.port = w.port;
+        p.relay = w.relay;
+        if (p.port != 0) try tryBack(n, p);
     } else if (is(w.t, "public")) {
+        if (!p.link.outgoing or p.hidden) return true;
+        if (w.address.len == 0) {
+            if (n.relay.reach != .unknown) return true;
+            n.relay.reach = .closed;
+            n.emitState();
+            return true;
+        }
         const parts = try net.splitAddress(w.address);
-        if (!p.link.outgoing or p.hidden or parts.port != n.port or isPrivate(parts.host) or is(n.relay.public, w.address)) return true;
+        // Being reachable on our own network says nothing about the internet.
+        if (parts.port != n.port or (isPrivate(parts.host) and !options.testing)) return true;
+        n.relay.reach = .open;
+        if (is(n.relay.public, w.address)) {
+            n.emitState();
+            return true;
+        }
         gpa.free(n.relay.public);
         n.relay.public = try gpa.dupe(u8, w.address);
         tellFriends(n);
@@ -703,6 +794,7 @@ pub fn data(n: *Node, p: *Peer, frame: []u8) !void {
             }
             const i = findRoute(n, p, id) orelse return;
             const other = otherEnd(n.relay.routes.items[i], p, id);
+            if (options.testing) spy(frame[head..]);
             if (other.peer.link.backlog() < max_backlog) return sendData(other.peer, other.id, frame);
             if (waited > 20_000) {
                 Node.send(p, .{ .t = "shut", .id = id });
@@ -721,6 +813,19 @@ pub fn data(n: *Node, p: *Peer, frame: []u8) !void {
 }
 
 /// Returns a socket that leads through the relay to whoever is at the other end.
+/// Writes down what a relay gets to see, for a test that looks for things it should not.
+fn spy(bytes: []const u8) void {
+    const path = std.c.getenv("QUIKK_SPY") orelse return;
+    sys.appendFile(std.mem.span(path), bytes) catch {};
+}
+
+/// How many others use this computer at the moment.
+pub fn guests(n: *Node) usize {
+    var count: usize = 0;
+    for (n.peers.items) |p| count += @intFromBool(p.network and p.ready and !p.link.outgoing);
+    return count;
+}
+
 fn makeTunnel(n: *Node, via: *Peer, id: u32) !c.fd_t {
     const fds = try net.pair();
     errdefer for (fds) |fd| {

@@ -63,7 +63,7 @@ pub const Popover = struct {
     anchor: kit.Rect,
     fresh: bool = true,
 };
-pub const Dialog = union(enum) { settings, switcher, friend, server, invite: Hash, channel: struct { space: Hash, category: []const u8 } };
+pub const Dialog = union(enum) { settings, relay, switcher, friend, server, invite: Hash, channel: struct { space: Hash, category: []const u8 } };
 
 pub var server: ?Hash = null;
 pub var place: ?Place = null;
@@ -121,10 +121,25 @@ fn save() void {
 }
 
 var theme_shown: ?bool = null;
+/// Asked once per start, until there is an answer.
+var asked_to_relay = false;
+
+/// Offers to help others connect, once we know this computer can.
+fn maybeAsk() void {
+    if (asked_to_relay or model.offer != null or model.reach != .open or my_name.len == 0 or covered()) return;
+    // Not in the middle of a sentence.
+    if (place) |p| if (drafts.get(p.key())) |d| if (d.items.len > 0) return;
+    asked_to_relay = true;
+    dialogs.open(.relay);
+}
+pub fn setRelaying(on: bool) void {
+    _ = run("offer", .{ .value = if (on) "on" else "off" });
+}
 
 pub fn draw(u: *Ui) void {
     _ = frame.reset(.{ .retain_with_limit = 256 << 10 });
     if (stale.swap(false, .acq_rel)) sync();
+    maybeAsk();
     if (theme_shown != light) {
         kit.useTheme(u, light);
         husk.setTheme(light, kit.c.rail);

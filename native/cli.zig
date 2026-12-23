@@ -3,7 +3,9 @@
 //!
 //! When it can be reached from outside it also relays for people who cannot connect directly.
 //!
-//!   quikk-node <data folder> [port, or none to only call others]
+//!   quikk-node <data folder> [port, or none to only call others] [ask]
+//!
+//! With `ask` it relays for nobody until told `offer {"value":"on"}`, like the app.
 const std = @import("std");
 const core = @import("core");
 
@@ -30,7 +32,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         std.process.exit(2);
     }
     const port: ?u16 = if (args.len < 3) core.node.default_port else if (std.mem.eql(u8, args[2], "none")) null else try std.fmt.parseInt(u16, args[2], 10);
-    const node = try core.node.Node.start(.{ .dir = args[1], .port = port, .guests = 1000, .direct = port != null, .hear = hear, .emit = print });
+    const node = try core.node.Node.start(.{ .dir = args[1], .port = port, .guests = 1000, .direct = port != null and args.len < 4, .relay = if (args.len < 4) true else null, .hear = hear, .emit = print });
 
     var line: std.ArrayList(u8) = .empty;
     var buf: [4096]u8 = undefined;

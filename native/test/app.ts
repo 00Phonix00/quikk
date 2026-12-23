@@ -1,5 +1,5 @@
 // Two copies of the real app talk to each other through a relay, with their addresses hidden.
-// First: zig build -Dtesting=true && zig build node
+// First: zig build install node -Dtesting=true
 // Then: node native/test/app.ts [folder for pictures]
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,7 +18,7 @@ const check = (what: string, ok: boolean) => {
 const picture = async (w: Window, name: string) => { if (shots) await w.picture(join(shots, name)) }
 const pasteboard = async (w: Window) => (await w.screen()).text.split('\n').find((l) => l.startsWith('quikk:'))!
 
-const relay = spawn(new URL('../../zig-out/bin/quikk-node', import.meta.url).pathname, [join(dir, 'relay'), '0'], { stdio: ['pipe', 'pipe', 'ignore'] })
+const relay = spawn(new URL('../../zig-out/bin/quikk-node-test', import.meta.url).pathname, [join(dir, 'relay'), '0'], { stdio: ['pipe', 'pipe', 'ignore'] })
 const port = await new Promise<number>((done) => {
   let text = ''
   relay.stdout.setEncoding('utf8').on('data', (d: string) => {
@@ -48,6 +48,7 @@ try {
   check('without a relay it says what to do', await a.sees('No relay is connected'))
   await a.key('cancelOperation:'); await a.click('Dismiss')
   await a.click('Settings')
+  await a.send('point 440 400'); await a.send('wheel -400')
   check('addresses are hidden from the start', await a.sees('Everything goes through relays.'))
   await a.send('point 440 400'); await a.send('wheel -90000')
   await a.click('Add a relay (optional)'); await a.type('nonsense'); await a.click('Add relay')
@@ -56,6 +57,10 @@ try {
   await until('the relay is connected', () => a.sees('and 1 relay.'))
   await picture(a, '2b-settings')
   await a.key('cancelOperation:')
+  await until('Ana is asked about relaying', () => a.has('Be a relay'))
+  check('with what it costs', (await a.sees('About 100 MB an hour')) && (await a.sees('Your IP address becomes public')))
+  await picture(a, '2c-relay')
+  await a.click('No thanks')
   await until('Ana can be met', async () => {
     await a.click('Add friend')
     if ((await a.screen()).text.includes('quikk:')) return true
@@ -69,6 +74,8 @@ try {
   await b.click('Their code'); await b.type('nonsense'); await b.click('Add friend')
   check('a bad code is explained', await b.sees('That code is not complete'))
   await b.key('selectAll:'); await b.type(code); await b.key('insertNewline:')
+  await until('Ben is asked too', () => b.has('Be a relay'))
+  await b.click('Be a relay')
   await until('Ben is in a conversation with Ana', () => b.sees(`This is the start of your messages with Ana${tag}`))
   await until('Ana sees Ben as a friend', () => a.sees('Ben'))
   await until('typing works at once', async () => (await b.screen()).field !== null)

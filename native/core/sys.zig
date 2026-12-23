@@ -54,6 +54,13 @@ pub fn makeDir(path: []const u8) !void {
     _ = chmod(z, 0o700);
 }
 
+/// Creates a folder if it is missing, and leaves it alone otherwise.
+pub fn makeParent(path: []const u8) void {
+    const z = gpa.dupeSentinel(u8, path, 0) catch return;
+    defer gpa.free(z);
+    _ = c.mkdir(z, 0o755);
+}
+
 fn writeAll(fd: c.fd_t, bytes: []const u8) !void {
     var done: usize = 0;
     while (done < bytes.len) {

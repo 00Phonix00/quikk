@@ -277,6 +277,10 @@ pub const Peer = struct {
     awaiting: usize = 0,
     /// How much they left here.
     left: u64 = 0,
+    /// Whether the node at the other end relays for others.
+    relay: bool = false,
+    tried_back: i64 = 0,
+    try_back: bool = false,
     /// A better chain being downloaded, checked block by block.
     candidate: ?chain.Chain = null,
 
@@ -317,6 +321,7 @@ pub const Wire = struct {
     addresses: []const []const u8 = &.{},
     /// From somebody who wants earlier addresses of theirs forgotten.
     hidden: bool = false,
+    relay: bool = false,
 };
 
 const PersonAddress = struct { id: []const u8, addresses: []const []const u8, relays: []const []const u8 = &.{} };
@@ -339,6 +344,7 @@ const Saved = struct {
     status: []const u8 = "online",
     prefs: []const u8 = "",
     direct: ?bool = null,
+    relay: ?bool = null,
     homes: []const []const u8 = &.{},
     letters: []const struct { to: []const u8, tag: []const u8, id: []const u8, data: []const u8, at: i64 } = &.{},
 };
@@ -352,6 +358,10 @@ pub const Options = struct {
     /// Whether to connect to people directly, which shows them our address, unless they
     /// have chosen before.
     direct: bool = false,
+    /// Whether to relay for strangers. Null leaves it to the person.
+    relay: ?bool = null,
+    /// Run as nothing but a relay, for nobody in particular.
+    only_relay: bool = false,
     /// Receives what others say in the voice channel we are in. Called from any thread.
     hear: ?*const fn (from: Hash, sound: []const u8) void = null,
     /// Receives a JSON text for every change. Called from any thread; must not block.
@@ -374,6 +384,7 @@ pub const Node = struct {
     relay: relay.State = undefined,
     mail: mail.State = .{},
     direct: bool = false,
+    only_relay: bool = false,
     serials: u64 = 0,
 
     chain: chain.Chain = .{},
@@ -421,9 +432,11 @@ pub const Node = struct {
         n.guests = o.guests;
         n.direct = o.direct;
         try relay.init(n);
+        n.only_relay = o.only_relay;
         try n.load();
+        if (o.relay) |x| n.relay.offer = x;
         if (o.port) |port| {
-            const l = net.listen(port) catch try net.listen(0);
+            const l = net.listen(port) catch |e| if (o.only_relay) return e else try net.listen(0);
             n.listener = l.fd;
             n.port = l.port;
             try mail.start(n);
@@ -462,6 +475,7 @@ pub const Node = struct {
             n.status = try gpa.dupe(u8, s.status);
             n.prefs = try gpa.dupe(u8, s.prefs);
             n.direct = s.direct orelse n.direct;
+            n.relay.offer = s.relay;
             for (s.homes) |x| {
                 _ = relay.add(n, x) catch continue;
                 relay.settle(n, x);
@@ -524,7 +538,7 @@ pub const Node = struct {
             for (x.data, 0..) |b, i| data[i * 2 ..][0..2].* = sys.hex([1]u8{b});
             try letters.append(a, .{ .to = try a.dupe(u8, &sys.hex(x.to)), .tag = try a.dupe(u8, &sys.hex(x.tag)), .id = try a.dupe(u8, &sys.hex(x.id)), .data = data, .at = x.at });
         }
-        const s: Saved = .{ .spaces = spaces.items, .people = people.items, .nodes = try relay.goodNodes(n, a, 50), .handle = n.handle, .address = n.address, .status = n.status, .prefs = n.prefs, .direct = n.direct, .homes = n.relay.homes.items, .letters = letters.items };
+        const s: Saved = .{ .spaces = spaces.items, .people = people.items, .nodes = try relay.goodNodes(n, a, 50), .handle = n.handle, .address = n.address, .status = n.status, .prefs = n.prefs, .direct = n.direct, .relay = n.relay.offer, .homes = n.relay.homes.items, .letters = letters.items };
         try sys.writeFile(try n.path(a, "state.json"), try toJson(a, s));
     }
 
@@ -686,6 +700,7 @@ pub const Node = struct {
             .relays = n.linkCount(true),
             .public = n.relay.public,
             .direct = n.direct,
+            .relay = .{ .offer = n.relay.offer, .reach = @tagName(n.relay.reach), .guests = relay.guests(n) },
             .tags = relay.tagCount(n),
             .status = n.status,
         });
@@ -1087,6 +1102,7 @@ pub const Node = struct {
 
     /// Moves our own enrolment and certificate forward.
     fn tendIdentity(n: *Node) !void {
+        if (n.only_relay) return;
         if (n.isRevoked(n.me.id())) return;
         if (!n.chain.state.enrolled.contains(n.ring_key.public)) {
             for (n.waiting.items) |w| if (w[0] == 1 and eql(w[1..33], &n.ring_key.public)) return;
@@ -1373,7 +1389,8 @@ pub const Node = struct {
         send(p, .{
             .t = "hello",
             .v = protocol,
-            .port = if (n.direct or (p.network and !p.hidden)) n.port else 0,
+            .port = if (n.direct or (p.network and !p.hidden and n.relay.offer != false)) n.port else 0,
+            .relay = p.network and !p.hidden and relay.offers(n),
             .hidden = !p.network and !n.direct,
             .addresses = if (!p.network and n.direct) n.addressList(arena.allocator()) else &.{},
             .height = n.chain.height(),
@@ -1421,6 +1438,7 @@ pub const Node = struct {
             p.status = try gpa.dupe(u8, if (validStatus(w.status)) w.status else "online");
             p.ready = true;
             p.port = w.port;
+            p.relay = w.relay;
             if (!p.network) try setRelays(&p.relays, w.relays);
             if (w.hidden and !p.network) if (n.people.getPtr(p.id())) |known| {
                 for (known.addresses.items) |x| gpa.free(x);
@@ -1639,6 +1657,10 @@ pub const Node = struct {
             n.voice = if (x.id.len > 0) try Room.init(try sys.unhex(32, x.space), x.id) else null;
             for (n.peers.items) |p| if (p.ready and !p.network) n.sendVoice(p);
             n.emitState();
+            return "{}";
+        }
+        if (eql(cmd, "offer")) { // whether to relay for strangers
+            relay.setOffer(n, eql(x.value, "on"));
             return "{}";
         }
         if (eql(cmd, "network")) return relay.describe(n, a);

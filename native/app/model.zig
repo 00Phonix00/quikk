@@ -302,6 +302,9 @@ pub const Model = struct {
     relays: usize = 0,
     port: u16 = 0,
     hidden: bool = true,
+    offer: ?bool = null,
+    reach: @FieldType(core.relay.State, "reach") = .unknown,
+    guests: usize = 0,
 
     /// Everybody in a voice channel, ourselves first.
     pub fn inVoice(m: *const Model, a: std.mem.Allocator, room: core.node.Room) []Person {
@@ -382,6 +385,9 @@ pub const Model = struct {
         };
         get(m, a, m.me).voice = n.voice;
         m.hidden = !n.direct;
+        m.offer = n.relay.offer;
+        m.reach = n.relay.reach;
+        m.guests = core.relay.guests(n);
         // A certified name wins over whatever a profile says.
         var it = m.people.iterator();
         while (it.next()) |e| if (!n.isRevoked(e.key_ptr.*)) if (n.chain.state.certs.get(e.key_ptr.*)) |c| {

@@ -5,14 +5,19 @@ pub fn build(b: *std.Build) void {
     const optimize = b.option(std.builtin.OptimizeMode, "optimize", "Defaults to safe") orelse .safe;
     const testing = b.option(bool, "testing", "Add the test driver to the app window") orelse false;
 
+    const options = b.addOptions();
+    options.addOption(bool, "testing", testing);
+    const options_module = options.createModule();
+
     const core = b.createModule(.{
         .root_source_file = b.path("native/core/root.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .imports = &.{.{ .name = "options", .module = options_module }},
     });
 
-    const node = b.addExecutable(.{ .name = "quikk-node", .root_module = b.createModule(.{
+    const node = b.addExecutable(.{ .name = if (testing) "quikk-node-test" else "quikk-node", .root_module = b.createModule(.{
         .root_source_file = b.path("native/cli.zig"),
         .target = target,
         .optimize = optimize,
@@ -22,14 +27,25 @@ pub fn build(b: *std.Build) void {
     const node_step = b.step("node", "Build the node without a window");
     node_step.dependOn(&b.addInstallArtifact(node, .{}).step);
 
-    const options = b.addOptions();
-    options.addOption(bool, "testing", testing);
+    if (target.result.os.tag != .macos) {
+        // There is no window outside macOS yet, only `quikk --headless`.
+        const quikk = b.addExecutable(.{ .name = "quikk", .root_module = b.createModule(.{
+            .root_source_file = b.path("native/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "core", .module = core }},
+        }) });
+        b.installArtifact(quikk);
+        return;
+    }
+
     const husk = b.createModule(.{
         .root_source_file = b.path("native/husk/husk.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "options", .module = options.createModule() }},
+        .imports = &.{.{ .name = "options", .module = options_module }},
     });
     for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox" }) |f| husk.linkFramework(f, .{});
     husk.linkSystemLibrary("objc", .{});
@@ -63,6 +79,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
+            .imports = &.{.{ .name = "options", .module = options_module }},
         }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }

@@ -17,6 +17,7 @@ export interface State {
   port: number
   links: number
   relays: number
+  relay: { offer: boolean | null; reach: 'unknown' | 'closed' | 'open'; guests: number }
   /** Ways to meet somebody that others registered here. */
   tags: number
 }
@@ -30,8 +31,10 @@ export class Peer {
   readonly dir: string
   readonly name: string
   readonly port: string
+  readonly more: string[]
   /** Port 'none' is somebody nobody can call, as behind a router. */
-  constructor(name: string, port = '0') {
+  constructor(name: string, port = '0', more: string[] = []) {
+    this.more = more
     this.name = name
     this.port = port
     this.dir = join(root, name)
@@ -41,7 +44,7 @@ export class Peer {
   lastPort = '0'
   start(port = this.port) {
     let rest = ''
-    this.#child = spawn(binary, [this.dir, port], { stdio: ['pipe', 'pipe', 'pipe'] })
+    this.#child = spawn(binary, [this.dir, port, ...this.more], { stdio: ['pipe', 'pipe', 'pipe'] })
     this.#child.stderr!.on('data', (d) => process.env.VERBOSE && process.stderr.write(`[${this.name}] ${d}`))
     this.#child.stdout!.setEncoding('utf8').on('data', (d: string) => {
       const lines = (rest + d).split('\n')
@@ -101,7 +104,7 @@ export async function fails(what: string, error: string, run: () => Promise<unkn
 }
 
 const all: Peer[] = []
-export const peer = (name: string, port?: string) => (all.push(new Peer(name, port)), all.at(-1)!)
+export const peer = (name: string, port?: string, ...more: string[]) => (all.push(new Peer(name, port, more)), all.at(-1)!)
 export const agree = async (...ps: Peer[]) => new Set((await Promise.all(ps.map((p) => p.state()))).map((s) => s.chain.tip)).size === 1
 
 /** Runs a test and cleans up whatever happens. */
