@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { Window, until } from './drive.ts'
 
-const root = new URL('../../zig-out/QuikkTest.app/Contents/MacOS/Quikk', import.meta.url).pathname
+const root = process.env.QUIKK_APP ?? new URL('../../zig-out/QuikkTest.app/Contents/MacOS/Quikk', import.meta.url).pathname
 const photo = '/Library/User Pictures/Animals/Eagle.heic'
 const dir = mkdtempSync(join(tmpdir(), 'quikk-menu-'))
 const shots = process.argv[2]

@@ -127,10 +127,10 @@ const linux = struct {
 
     fn open() !void {
         const lib = std.c.dlopen("libpulse-simple.so.0", .{ .NOW = true }) orelse return error.SoundFailed;
-        const new: New = @ptrCast(std.c.dlsym(lib, "pa_simple_new") orelse return error.SoundFailed);
-        read = @ptrCast(std.c.dlsym(lib, "pa_simple_read") orelse return error.SoundFailed);
-        write = @ptrCast(std.c.dlsym(lib, "pa_simple_write") orelse return error.SoundFailed);
-        free = @ptrCast(std.c.dlsym(lib, "pa_simple_free") orelse return error.SoundFailed);
+        const new: New = @ptrCast(@alignCast(std.c.dlsym(lib, "pa_simple_new") orelse return error.SoundFailed));
+        read = @ptrCast(@alignCast(std.c.dlsym(lib, "pa_simple_read") orelse return error.SoundFailed));
+        write = @ptrCast(@alignCast(std.c.dlsym(lib, "pa_simple_write") orelse return error.SoundFailed));
+        free = @ptrCast(@alignCast(std.c.dlsym(lib, "pa_simple_free") orelse return error.SoundFailed));
         // Asks the sound server to take out echo, where it can.
         _ = setenv("PULSE_PROP", "media.role=phone filter.want=echo-cancel", 0);
         const spec: Spec = .{};

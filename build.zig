@@ -7,6 +7,8 @@ pub fn build(b: *std.Build) void {
 
     const options = b.addOptions();
     options.addOption(bool, "testing", testing);
+    const portable = b.option(bool, "portable", "Use what Windows and Linux use on macOS too, for tests") orelse false;
+    options.addOption(bool, "portable", portable);
     const options_module = options.createModule();
 
     const core = b.createModule(.{
@@ -45,7 +47,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "options", .module = options_module }},
+        .imports = &.{ .{ .name = "options", .module = options_module }, .{ .name = "core", .module = core } },
     });
     for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo" }) |f| husk.linkFramework(f, .{});
     husk.linkSystemLibrary("objc", .{});

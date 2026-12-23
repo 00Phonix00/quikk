@@ -1,4 +1,5 @@
 // Turns the packed fonts of the web into plain TrueType, which Quikk reads itself.
+// The originals are in node_modules/@fontsource-variable, under files.
 // node native/husk/fonts/unpack.ts <from.woff2> <to.ttf>
 import { readFileSync, writeFileSync } from 'node:fs'
 import { brotliDecompressSync } from 'node:zlib'

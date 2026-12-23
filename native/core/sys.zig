@@ -31,6 +31,9 @@ const win = struct {
     extern "kernel32" fn DeleteFileW(path: [*:0]const u16) callconv(.winapi) c_int;
     extern "kernel32" fn GetStdHandle(which: u32) callconv(.winapi) Handle;
     extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, len: u32) callconv(.winapi) u32;
+    extern "kernel32" fn GetFileSizeEx(h: Handle, out: *i64) callconv(.winapi) c_int;
+    extern "kernel32" fn CreateFileMappingW(h: Handle, security: ?*anyopaque, protect: u32, high: u32, low: u32, name: ?*anyopaque) callconv(.winapi) ?Handle;
+    extern "kernel32" fn MapViewOfFile(h: Handle, access: u32, high: u32, low: u32, len: usize) callconv(.winapi) ?[*]const u8;
     extern "advapi32" fn SystemFunction036(buf: [*]u8, len: u32) callconv(.winapi) u8;
 };
 
@@ -278,6 +281,24 @@ pub fn readFile(path: []const u8) !?[]u8 {
         try out.appendSlice(gpa, buf[0..n]);
     }
     return try out.toOwnedSlice(gpa);
+}
+
+/// A file as memory, read as it is needed. It stays for good.
+pub fn mapFile(path: []const u8) ?[]const u8 {
+    const f = openFile(path, .{}) catch return null;
+    defer closeFile(f);
+    if (windows) {
+        var len: i64 = 0;
+        if (win.GetFileSizeEx(f, &len) == 0 or len <= 0) return null;
+        const m = win.CreateFileMappingW(f, null, 2, 0, 0, null) orelse return null;
+        defer _ = win.CloseHandle(m);
+        return (win.MapViewOfFile(m, 4, 0, 0, 0) orelse return null)[0..@intCast(len)];
+    }
+    const len = c.lseek(f, 0, 2);
+    if (len <= 0) return null;
+    const at = c.mmap(null, @intCast(len), .{ .READ = true }, .{ .TYPE = .PRIVATE }, f, 0);
+    if (at == c.MAP_FAILED) return null;
+    return @as([*]const u8, @ptrCast(at))[0..@intCast(len)];
 }
 
 /// Replaces a file in one step, so a crash never leaves half of it. Only the owner can read it.
