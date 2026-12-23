@@ -242,7 +242,7 @@ fn costs(u: *Ui, p: *Page) void {
         .{ "Internet", "About 100 MB an hour while two people have a call through it. Messages use very little." },
         .{ "Storage", "Up to 128 MB, for messages to people who are offline." },
         .{ "Your address", "Your IP address becomes public as a relay, without your name." },
-        .{ "Always on", "It relays only while Quikk is open." },
+        .{ "When", "Only while Quikk is open." },
     }) |x| {
         title_(u, p, x[0]);
         p.y -= 4;

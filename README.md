@@ -21,31 +21,38 @@ is enrolled, but not to whom.
 
 ## Connecting
 
-There is nothing to set up. Nodes that can be reached relay for the ones that cannot, and nodes
-tell each other about relays. An invite code also carries the relays its sender knows. A relay
-passes on sealed traffic, and sees neither names nor messages.
+Friends never see your IP address, because everything goes through relays. Your app connects to one
+relay, and through that one to the relays where friends meet you. The first sees your address but
+not who you talk to. The others see codes that change, but not your address. None of them can read
+messages or hear calls.
 
-Somebody has to be reachable, though. To run a relay, on a computer with a public address:
+Relays also hold sealed messages for people who are offline, for up to 30 days.
+
+The app needs to know one relay to start with. Add it in Settings, or list it in
+`native/core/seeds.txt` before building, and every fresh install starts with it. After that the app
+learns about others by itself. Without any relay, people can still choose "Shown to friends" in
+Settings and connect directly, which shows friends their address.
+
+## Relays
+
+If others can reach your computer, the app asks whether it may be a relay and says what that costs.
+It relays for nobody until you agree, and you can change your mind in Settings.
+
+A server can run nothing but a relay. Build one file and copy it over (`aarch64-linux-musl` for ARM):
 
 ```bash
-zig build node
+zig build -Dtarget=x86_64-linux-musl
 ```
 
-That builds it for this Mac. For a Linux server, build one file and copy it over
-(`aarch64-linux-musl` for ARM):
+Then start it there, and let TCP port 47110 through the firewall:
 
 ```bash
-zig build node -Dtarget=x86_64-linux-musl
+./quikk --headless
 ```
 
-Then start it, and let port 47110 through the firewall:
-
-```bash
-zig-out/bin/quikk-node ~/quikk-relay 47110
-```
-
-List its address in `native/core/seeds.txt` before building the app, and fresh installs find it
-by themselves.
+It says whether others can reach it, once it knows another relay (`--relay host:port`). `--help`
+lists the other options. A call between two people uses about 100 MB an hour, and waiting messages
+take up to 4 GB of disk space.
 
 ## Where things are
 
@@ -67,17 +74,18 @@ pnpm test
 pnpm test:native
 ```
 
-To test the desktop interface with two windows, build with `zig build -Dtesting=true` and run
-`node native/test/app.ts`.
+To test the desktop interface with two copies of the app, which stay invisible, build with
+`zig build install node -Dtesting=true` and run `node native/test/app.ts`.
 
 ## Limits
 
 - Experimental. Nobody else has reviewed the encryption or the chain.
 - While few people use it, somebody with a lot of computing power could rewrite the chain. They
   still could not take over a key.
-- People you talk to directly can see your IP address. A relay sees the addresses of the people it
-  connects, and when they talk.
-- A direct message arrives once both people are online at the same time.
-- Voice channels have no sound yet.
+- While you know only one relay, it sees both your address and the codes friends use to find you.
+  Relays that work together, or somebody who watches a lot of the network, could also connect the two.
+- Relays see when data flows and roughly how much, though not what it is.
+- A relay gives up on a message after 30 days, or sooner when its storage is full.
+- Linux has no window yet, only the relay.
 - A server invite cannot be taken back.
 - The key file is not encrypted. Only your macOS account can read it.
