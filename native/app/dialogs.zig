@@ -8,6 +8,7 @@ const icons = @import("icons.zig");
 const emoji = @import("emoji.zig");
 const models = @import("model.zig");
 const chat = @import("chat.zig");
+const settings = @import("settings.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
 const Rect = kit.Rect;
@@ -18,9 +19,6 @@ const same = models.same;
 
 var first = true;
 var name: Buffer = .empty;
-var bio: Buffer = .empty;
-var address: Buffer = .empty;
-var relay: Buffer = .empty;
 var code: Buffer = .empty;
 var query: Buffer = .empty;
 var problem: []const u8 = "";
@@ -30,17 +28,17 @@ var voice = false;
 var choice: usize = 0;
 var measured: f32 = 0;
 
-fn set(b: *Buffer, value: []const u8) void {
+pub fn set(b: *Buffer, value: []const u8) void {
     b.clearRetainingCapacity();
     b.appendSlice(gpa, value) catch {};
 }
-fn trimmed(b: *const Buffer) []const u8 {
+pub fn trimmed(b: *const Buffer) []const u8 {
     return std.mem.trim(u8, b.items, " \t\n");
 }
-fn print(comptime f: []const u8, args: anytype) []const u8 {
+pub fn print(comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(app.arena(), f, args) catch "";
 }
-fn plural(n: usize, one: []const u8, many: []const u8) []const u8 {
+pub fn plural(n: usize, one: []const u8, many: []const u8) []const u8 {
     return if (n == 1) one else many;
 }
 
@@ -48,17 +46,12 @@ pub fn open(d: app.Dialog) void {
     app.dialog = d;
     app.popover = null;
     first = true;
-    for ([_]*Buffer{ &name, &bio, &address, &relay, &code, &query }) |b| b.clearRetainingCapacity();
+    for ([_]*Buffer{ &name, &code, &query }) |b| b.clearRetainingCapacity();
     problem = "";
     copied_at = -9999;
     voice = false;
     choice = 0;
     switch (d) {
-        .settings => {
-            set(&name, if (lockedName()) app.me().name else app.my_name);
-            set(&bio, app.my_bio);
-            set(&address, app.node.address);
-        },
         .friend => my_code = app.invite(null),
         .invite => |s| my_code = app.invite(s),
         // Points into data that is rebuilt whenever news arrives.
@@ -67,15 +60,9 @@ pub fn open(d: app.Dialog) void {
     }
 }
 
-/// A name that is on the chain, or on its way there, can no longer change.
-fn lockedName() bool {
-    const s = app.model.claim;
-    return std.mem.eql(u8, s, "certified") or std.mem.eql(u8, s, "pending");
-}
-
 // ---------------------------------------------------------------- frame
 
-const Page = struct { x: f32, y: f32, w: f32, top: f32, rect: Rect };
+pub const Page = struct { x: f32, y: f32, w: f32, top: f32, rect: Rect };
 const modal_key = id(.{"modal"});
 
 fn begin(u: *Ui, title: []const u8) Page {
@@ -111,10 +98,10 @@ fn finish(u: *Ui, p: Page) void {
     }
 }
 
-fn say(u: *Ui, p: *Page, message: []const u8, color: kit.Color) void {
+pub fn say(u: *Ui, p: *Page, message: []const u8, color: kit.Color) void {
     p.y += u.paragraph(kit.body, message, p.x, p.y, kit.line_height, p.w, color);
 }
-fn title_(u: *Ui, p: *Page, label: []const u8) void {
+pub fn title_(u: *Ui, p: *Page, label: []const u8) void {
     _ = u.label(text(15, 600), label, p.x, p.y, kit.line_height, p.w, kit.c.text);
     p.y += kit.line_height + 6;
 }
@@ -134,7 +121,7 @@ fn act(u: *Ui, p: *Page, label: []const u8, o: kit.ButtonOptions) bool {
 
 pub fn draw(u: *Ui) void {
     switch (app.dialog.?) {
-        .settings => settings(u),
+        .welcome => welcome(u),
         .relay => askToRelay(u),
         .switcher => switcher(u),
         .friend => {
@@ -272,151 +259,23 @@ fn askToRelay(u: *Ui) void {
     }
 }
 
-/// The same choice in Settings, with how it is going.
-fn relaying(u: *Ui, p: *Page) void {
-    const m = &app.model;
-    const on = m.offer == true;
-    title_(u, p, "Relay for others");
-    var hit = false;
-    const w = kit.radio(u, id(.{"relay-off"}), "Don't relay", p.x, p.y, !on, &hit);
-    if (hit) app.setRelaying(false);
-    _ = kit.radio(u, id(.{"relay-on"}), "Be a relay", p.x + w + 18, p.y, on, &hit);
-    if (hit and !on) app.setRelaying(true);
-    p.y += kit.line_height + 6;
-    const state = switch (m.reach) {
-        .open => if (on) print("Working. {d} {s} connected through this computer.", .{ m.guests, plural(m.guests, "other is", "others are") }) else "Others can reach this computer, so it can be a relay.",
-        .closed => print("Others can't reach this computer. To be a relay, let TCP port {d} through your router and firewall.", .{m.port}),
-        .unknown => "Quikk checks whether this computer can be a relay once it is connected to one.",
-    };
-    say(u, p, state, kit.c.muted);
-    if (on) say(u, p, "Uses about 100 MB an hour for a call between two people, and up to 128 MB of storage. Your IP address is public, without your name.", kit.c.muted);
-    p.y += 18;
-}
+// ---------------------------------------------------------------- first start
 
-// ---------------------------------------------------------------- settings
-
-fn settings(u: *Ui) void {
-    var p = begin(u, "Settings");
-    const me = app.me();
-    const locked = lockedName();
-    var submit = false;
-    const tag = print("#{s}", .{&me.tag});
-    const tw = u.t.width(kit.body, tag);
-    if (locked) {
-        title_(u, &p, "Username");
-        const box: Rect = .{ .x = p.x, .y = p.y, .w = p.w, .h = kit.input_height };
-        u.c.border(box, @splat(9), 1, kit.c.line);
-        _ = u.label(kit.body, me.name, box.x + 13, box.y, box.h, 300, kit.c.muted);
-        p.y += kit.input_height;
-    } else submit = field(u, &p, "Username", &name, .{ .max = 20, .placeholder = "What should people call you?", .autofocus = true }).submit;
-    _ = u.label(kit.body, tag, p.x + p.w - 13 - tw, p.y - kit.input_height, kit.input_height, 80, kit.c.muted);
-    p.y += 6;
+fn welcome(u: *Ui) void {
+    var p = begin(u, "Welcome to Quikk");
+    const f = field(u, &p, "Username", &name, .{ .max = 20, .placeholder = "What should people call you?", .autofocus = true });
+    const tag = print("#{s}", .{&app.me().tag});
+    _ = u.label(kit.body, tag, p.x + p.w - 13 - u.t.width(kit.body, tag), p.y - kit.input_height, kit.input_height, 80, kit.c.muted);
+    p.y += 8;
     const valid = core.chain.validName(name.items);
     const odd = name.items.len > 1 and !valid;
     say(u, &p, if (odd) "Use 2 to 20 letters, numbers or underscores." else "The number comes from your key, so it is always yours.", if (odd) kit.c.danger else kit.c.muted);
-    p.y += 14;
-    submit = field(u, &p, "About you", &bio, .{ .max = 240, .autofocus = locked }).submit or submit;
-    p.y += 14;
-    if ((act(u, &p, "Save profile", .{ .kind = .primary, .enabled = valid }) or submit) and valid) {
-        app.setProfile(name.items, trimmed(&bio));
+    p.y += 18;
+    if ((act(u, &p, "Continue", .{ .kind = .primary, .enabled = valid }) or f.submit) and valid) {
+        app.setProfile(name.items, app.my_bio);
         app.closeDialog(u);
     }
-
-    p.y += 18;
-    title_(u, &p, "Status");
-    var x = p.x;
-    inline for (.{ .{ "Online", .online }, .{ "Idle", .idle }, .{ "Busy", .busy }, .{ "Offline", .offline } }) |s| {
-        var hit = false;
-        x += kit.radio(u, id(.{ "status", s[0] }), s[0], x, p.y, me.presence == s[1], &hit) + 18;
-        if (hit) _ = app.run("status", .{ .value = @tagName(@as(models.Presence, s[1])) });
-    }
-    p.y += kit.line_height + 18;
-    title_(u, &p, "Theme");
-    var hit = false;
-    const dw = kit.radio(u, id(.{"theme-dark"}), "Dark", p.x, p.y, !app.light, &hit);
-    if (hit) app.setLight(false);
-    _ = kit.radio(u, id(.{"theme-light"}), "Light", p.x + dw + 18, p.y, app.light, &hit);
-    if (hit) app.setLight(true);
-    p.y += kit.line_height + 18;
-
-    divider(u, &p);
-    certificate(u, &p, me);
-    p.y += 18;
-
-    const m = &app.model;
-    title_(u, &p, "Your IP address");
-    hit = false;
-    const hw = kit.radio(u, id(.{"ip-hidden"}), "Hidden", p.x, p.y, m.hidden, &hit);
-    if (hit) _ = app.run("direct", .{ .value = "off" });
-    _ = kit.radio(u, id(.{"ip-shown"}), "Shown to friends", p.x + hw + 18, p.y, !m.hidden, &hit);
-    if (hit and m.hidden) _ = app.run("direct", .{ .value = "on" });
-    p.y += kit.line_height + 6;
-    say(u, &p, if (m.hidden) "Everything goes through relays. Friends never see your address, and relays can't read what you send." else "Friends connect straight to you when they can, which is a little faster. They see your address.", kit.c.muted);
-    p.y += 18;
-    const f = if (m.hidden)
-        field(u, &p, "Add a relay (optional)", &relay, .{ .max = 200, .placeholder = "relay.example.org:47110" })
-    else
-        field(u, &p, "Public address (optional)", &address, .{ .max = 200, .placeholder = print("example.org:{d}", .{m.port}) });
-    p.y += 10;
-    say(u, &p, if (m.hidden) "Quikk finds relays by itself once it knows one." else "You can leave this empty. It helps friends reach you if you opened a port yourself.", kit.c.muted);
-    if (f.changed) problem = "";
-    if (problem.len > 0) {
-        p.y += 10;
-        say(u, &p, problem, kit.c.danger);
-    }
-    p.y += 10;
-    if (m.hidden) {
-        const some = trimmed(&relay).len > 0;
-        if ((act(u, &p, "Add relay", .{ .enabled = some }) or f.submit) and some) {
-            problem = "";
-            if (app.ask("relay", .{ .value = trimmed(&relay) })) |_| relay.clearRetainingCapacity() else |e| {
-                problem = app.explain(e);
-            }
-        }
-        p.y += 18;
-        summary(u, &p);
-        return finish(u, p);
-    }
-    const changed = !std.mem.eql(u8, trimmed(&address), app.node.address);
-    if ((act(u, &p, "Save address", .{ .enabled = changed }) or f.submit) and changed) {
-        problem = "";
-        _ = app.ask("address", .{ .value = trimmed(&address) }) catch |e| {
-            problem = app.explain(e);
-        };
-    }
-    p.y += 18;
-    summary(u, &p);
     finish(u, p);
-}
-
-fn summary(u: *Ui, p: *Page) void {
-    relaying(u, p);
-    const m = &app.model;
-    say(u, p, print("Connected to {d} {s} and {d} {s}. Chain has {d} {s}.", .{ m.links, plural(m.links, "person", "people"), m.relays, plural(m.relays, "relay", "relays"), m.height, plural(m.height, "block", "blocks") }), kit.c.muted);
-}
-
-fn certificate(u: *Ui, p: *Page, me: models.Person) void {
-    const m = &app.model;
-    const is = struct {
-        fn is(s: []const u8) bool {
-            return std.mem.eql(u8, app.model.claim, s);
-        }
-    }.is;
-    if (is("certified")) {
-        kit.icon(u, icons.shield_check, p.x, p.y + 2, 18, kit.c.accent_text);
-        _ = u.label(text(15, 600), print("{s} is certified as yours.", .{app.handleOf(me)}), p.x + 26, p.y, kit.line_height, p.w - 26, kit.c.text);
-        p.y += kit.line_height + 6;
-        return say(u, p, if (me.crowd <= 1) "The chain shows it belongs to one of 1 enrolled person, so it is not hidden yet." else print("The chain shows it belongs to one of {d} enrolled people, not which one.", .{me.crowd}), kit.c.muted);
-    }
-    title_(u, p, "Certified name");
-    if (is("revoked")) return say(u, p, "Your certificate was revoked. This key can't certify another name.", kit.c.muted);
-    if (is("pending")) return say(u, p, print("Certifying {s}. This takes a few seconds.", .{m.claimed}), kit.c.muted);
-    if (is("taken")) say(u, p, print("{s} went to somebody else first. Choose another name.", .{m.claimed}), kit.c.muted) else say(u, p, print("Proves to everybody that this name is yours. It can't be changed afterwards. {d} {s} enrolled; the more there are, the better you are hidden.", .{ m.enrolled, plural(m.enrolled, "person is", "people are") }), kit.c.muted);
-    p.y += 10;
-    const ready = app.my_name.len > 0 and std.mem.eql(u8, name.items, app.my_name);
-    if (act(u, p, if (app.my_name.len > 0) print("Certify {s}#{s}", .{ app.my_name, &me.tag }) else "Certify name", .{ .enabled = ready, .name = "Certify name" })) {
-        _ = app.run("claim", .{ .name = app.my_name });
-    }
 }
 
 // ---------------------------------------------------------------- quick switcher
@@ -552,7 +411,7 @@ fn profile(u: *Ui, r: Rect, who: app.Hash) f32 {
     const label = if (mine) "Edit profile" else "Message";
     if (kit.button(u, id(.{"profile-act"}), label, .{ .x = x, .y = y, .w = w, .h = kit.button_height }, .{ .kind = .primary, .name = if (mine) label else "Message them" })) {
         app.closePopover(u);
-        if (mine) open(.settings) else app.openDirect(who);
+        if (mine) settings.open(.profile) else app.openDirect(who);
     }
     return y + kit.button_height + 16 - r.y;
 }

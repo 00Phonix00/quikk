@@ -1,7 +1,7 @@
 // Turns the Lucide icons the interface uses into path data for the Zig renderer.
 // Usage: node tools/icons.ts
 import { readFileSync, writeFileSync } from 'node:fs'
-const names = `at-sign chevron-down copy hash headphone-off headphones message-circle mic mic-off pencil phone-off pin plus reply search send-horizontal settings shield-check shield-question-mark smile smile-plus trash-2 user-plus users volume-2 x`.split(' ')
+const names = `at-sign chevron-down copy eye-off hash headphone-off headphones message-circle mic mic-off palette pencil phone-off pin plus reply search send-horizontal settings shield-check shield-question-mark smile smile-plus trash-2 user-plus user-round users volume-2 waypoints x`.split(' ')
 const n = (v: string | undefined) => Number(v ?? 0)
 const ellipse = (cx: number, cy: number, rx: number, ry: number) => `M${cx - rx} ${cy}a${rx} ${ry} 0 1 0 ${2 * rx} 0a${rx} ${ry} 0 1 0 ${-2 * rx} 0z`
 const toPath = (tag: string, a: Record<string, string>): string => {

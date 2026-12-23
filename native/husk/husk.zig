@@ -591,7 +591,10 @@ fn testLine(text: []const u8) void {
         for (0..50) |_| paint(shown, @intFromFloat(size.w * scale), @intFromFloat(size.h * scale));
         return answer(.{ .ms = @as(f64, @floatFromInt(now() - from)) / 50 });
     } else if (eq(u8, cmd, "picture")) {
+        const before = shown;
         present();
+        // Every new picture goes to another surface. None was free, so this one is old.
+        if (shown == before) return answer(.{ .old = true });
         const s = surfaces[shown];
         _ = IOSurfaceLock(s, 1, null);
         defer _ = IOSurfaceUnlock(s, 1, null);

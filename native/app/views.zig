@@ -7,6 +7,7 @@ const icons = @import("icons.zig");
 const models = @import("model.zig");
 const chat = @import("chat.zig");
 const dialogs = @import("dialogs.zig");
+const settings = @import("settings.zig");
 const Ui = kit.Ui;
 const Rect = kit.Rect;
 const id = kit.id;
@@ -53,7 +54,7 @@ pub fn rail(u: *Ui, r: Rect) void {
 
     var pings: usize = 0;
     for (app.conversations()) |p| pings += app.unread(.direct(p)).pings;
-    const home = app.server == null;
+    const home = app.server == null and app.settings == null;
     const h = tile(u, id(.{"home"}), "Friends and messages", y, home, false);
     kit.logo(u, 25, y + 10, 26, if (home) kit.c.ink else kit.c.accent_text, h.back);
     if (pings > 0) _ = kit.count(u, pings, 69, y + 30, kit.c.rail);
@@ -64,7 +65,7 @@ pub fn rail(u: *Ui, r: Rect) void {
 
     for (app.model.spaces.items) |s| {
         if (s.peer != null) continue;
-        const active = if (app.server) |x| same(x, s.id) else false;
+        const active = if (app.server) |x| same(x, s.id) and app.settings == null else false;
         const t = tile(u, id(.{ "server", &s.id }), s.name, y, active, false);
         const short = initials(s.name);
         const style = kit.display(17, 750);
@@ -92,7 +93,9 @@ pub fn sidebar(u: *Ui, r: Rect) void {
     u.c.rect(.{ .x = r.x, .y = 55, .w = r.w, .h = 1 }, kit.c.line);
     const panel_h: f32 = if (app.voice != null) 101 else 50;
     const nav: Rect = .{ .x = r.x, .y = 56, .w = r.w, .h = r.h - 56 - panel_h - 16 };
-    if (app.server) |s| if (app.model.space(s)) |space| channels(u, nav, space) else {} else homeList(u, nav);
+    if (app.settings != null) settings.list(u, nav) else if (app.server) |s| {
+        if (app.model.space(s)) |space| channels(u, nav, space);
+    } else homeList(u, nav);
     userPanel(u, .{ .x = r.x + 8, .y = r.h - panel_h - 8, .w = r.w - 16, .h = panel_h });
 }
 
@@ -231,10 +234,11 @@ fn userPanel(u: *Ui, r: Rect) void {
     x += 30;
     if (kit.iconButton(u, id(.{"deafen"}), if (app.deafened) "Undeafen" else "Deafen", if (app.deafened) icons.headphone_off else icons.headphones, .{ .x = x, .y = y + 8, .w = 30, .h = 34 }, .{ .off = app.deafened })) app.toggleDeafen();
     x += 30;
-    if (kit.iconButton(u, id(.{"settings"}), "Settings", icons.settings, .{ .x = x, .y = y + 8, .w = 30, .h = 34 }, .{})) dialogs.open(.settings);
+    if (kit.iconButton(u, id(.{"settings"}), "Settings", icons.settings, .{ .x = x, .y = y + 8, .w = 30, .h = 34 }, .{ .pressed = app.settings != null })) if (app.settings != null) settings.close(u) else settings.open(.profile);
 }
 
 pub fn main(u: *Ui, r: Rect) void {
+    if (app.settings != null) return settings.page(u, r);
     if (app.place) |*p| {
         if (app.channelHere()) |ch| if (ch.voice) return voice(u, r, ch, p.*);
         return chat.draw(u, r, p.*);
@@ -332,7 +336,7 @@ fn friends(u: *Ui, r: Rect) void {
 fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
     const joined = if (app.voice) |*v| v.eql(p) else false;
     kit.topBar(u, r, icons.volume_2, ch.name, if (joined) app.voiceNote() else "", 0);
-    const stage: Rect = .{ .x = r.x + 16, .y = r.y + 72, .w = r.w - 32, .h = r.h - 72 - 70 };
+    const stage: Rect = .{ .x = r.x + 16, .y = r.y + 72, .w = r.w - 32, .h = r.h - 72 - @as(f32, if (joined) 16 else 70) };
     const people = app.inVoice(p);
     if (people.len == 0) {
         const note = "Nobody is here yet.";
@@ -366,27 +370,10 @@ fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
         if (b.clicked) app.popover = .{ .kind = .{ .profile = who.id }, .anchor = box };
     }
     u.endScroll(key, stage, content);
-    const y = r.bottom() - 16 - kit.button_height;
-    const mid = r.x + r.w / 2;
-    if (!joined) {
-        const w = kit.buttonWidth(u, "Join voice");
-        if (kit.button(u, id(.{"join"}), "Join voice", .{ .x = mid - w / 2, .y = y, .w = w, .h = kit.button_height }, .{ .kind = .primary })) app.joinVoice(p);
-        return;
-    }
-    const labels = [_][]const u8{ if (app.muted) "Unmute" else "Mute", if (app.deafened) "Undeafen" else "Deafen", "Leave voice" };
-    var total: f32 = 20;
-    for (labels) |l| total += kit.buttonWidth(u, l);
-    var x = mid - total / 2;
-    for (labels, 0..) |l, i| {
-        const w = kit.buttonWidth(u, l);
-        const go = kit.button(u, id(.{ "voice", i }), l, .{ .x = x, .y = y, .w = w, .h = kit.button_height }, .{ .kind = if (i == 2) .danger else .plain });
-        if (go) switch (i) {
-            0 => app.toggleMute(),
-            1 => app.toggleDeafen(),
-            else => app.leaveVoice(),
-        };
-        x += w + 10;
-    }
+    // Mute, deafen and leave are in the panel at the bottom left, on every page.
+    if (joined) return;
+    const w = kit.buttonWidth(u, "Join voice");
+    if (kit.button(u, id(.{"join"}), "Join voice", .{ .x = r.x + (r.w - w) / 2, .y = r.bottom() - 16 - kit.button_height, .w = w, .h = kit.button_height }, .{ .kind = .primary })) app.joinVoice(p);
 }
 
 // ---------------------------------------------------------------- members

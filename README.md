@@ -29,8 +29,8 @@ messages or hear calls.
 Relays also hold sealed messages for people who are offline, for up to 30 days.
 
 Fresh installs start with the relays listed in `native/core/seeds.txt` when the app was built, and
-learn about others by themselves. You can also add one in Settings. Without any relay, people can still choose "Shown to friends" in
-Settings and connect directly, which shows friends their address.
+learn about others by themselves. You can also add one in Settings, under Relays. Without any relay, people can still choose "Shown to friends" in
+Settings, under Privacy, and connect directly, which shows friends their address.
 
 ## Relays
 

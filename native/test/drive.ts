@@ -46,7 +46,11 @@ export class Window {
   type = (text: string) => this.send(`type ${text}`)
   key = (name: string) => this.send(`key ${name}`)
   async picture(file: string) {
-    await this.send(`picture ${file}.bmp`)
+    // The window can be a moment behind the last click.
+    for (let i = 0; (await this.send<{ old?: boolean }>(`picture ${file}.bmp`)).old; i++) {
+      if (i === 200) throw new Error(`${this.name} stopped drawing`)
+      await new Promise((r) => setTimeout(r, 10))
+    }
     execFileSync('sips', ['-s', 'format', 'png', `${file}.bmp`, '--out', `${file}.png`], { stdio: 'ignore' })
     rmSync(`${file}.bmp`)
   }

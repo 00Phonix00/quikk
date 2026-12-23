@@ -8,6 +8,7 @@ const markdown = @import("markdown.zig");
 const views = @import("views.zig");
 const chat = @import("chat.zig");
 const dialogs = @import("dialogs.zig");
+const pages = @import("settings.zig");
 const sound = @import("sound.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
@@ -63,13 +64,15 @@ pub const Popover = struct {
     anchor: kit.Rect,
     fresh: bool = true,
 };
-pub const Dialog = union(enum) { settings, relay, switcher, friend, server, invite: Hash, channel: struct { space: Hash, category: []const u8 } };
+pub const Dialog = union(enum) { welcome, relay, switcher, friend, server, invite: Hash, channel: struct { space: Hash, category: []const u8 } };
 
 pub var server: ?Hash = null;
 pub var place: ?Place = null;
 pub var last_place: std.AutoHashMapUnmanaged(Hash, Place) = .empty;
 pub var popover: ?Popover = null;
 pub var dialog: ?Dialog = null;
+/// The open section of the settings, which take the place of the conversation.
+pub var settings: ?pages.Section = null;
 pub var notice: []const u8 = "";
 pub var members_open = true;
 pub var collapsed: std.AutoHashMapUnmanaged(u64, void) = .empty;
@@ -109,7 +112,7 @@ pub fn start(n: *core.node.Node) void {
         last_read = p.lastRead.map;
         for (p.opened) |x| opened.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
     } else |_| {}
-    if (my_name.len == 0) dialogs.open(.settings);
+    if (my_name.len == 0) dialogs.open(.welcome);
 }
 
 fn save() void {
@@ -126,7 +129,7 @@ var asked_to_relay = false;
 
 /// Offers to help others connect, once we know this computer can.
 fn maybeAsk() void {
-    if (asked_to_relay or model.offer != null or model.reach != .open or my_name.len == 0 or covered()) return;
+    if (asked_to_relay or model.offer != null or model.reach != .open or my_name.len == 0 or settings != null or covered()) return;
     // Not in the middle of a sentence.
     if (place) |p| if (drafts.get(p.key())) |d| if (d.items.len > 0) return;
     asked_to_relay = true;
@@ -150,6 +153,7 @@ pub fn draw(u: *Ui) void {
     }
     if (popover != null and u.is("cancelOperation:")) closePopover(u);
     if (dialog != null and u.is("cancelOperation:")) closeDialog(u);
+    if (settings != null and u.is("cancelOperation:")) pages.close(u);
 
     u.c.rect(.{ .x = 0, .y = 0, .w = u.w, .h = u.h }, kit.c.main);
     views.rail(u, .{ .x = 0, .y = 0, .w = 76, .h = u.h });
@@ -183,7 +187,11 @@ fn sync() void {
             _ = post(s.id, .{ .t = "profile", .name = my_name, .bio = my_bio });
     };
     // A server that just finished loading opens on its first channel.
-    if (server != null and place == null) openServer(server.?);
+    if (server != null and place == null) {
+        const kept = settings;
+        openServer(server.?);
+        settings = kept;
+    }
 }
 
 // ---------------------------------------------------------------- asking the node
@@ -338,6 +346,7 @@ pub fn conversations() []Hash {
 // ---------------------------------------------------------------- moving around
 
 fn show(p: ?Place) void {
+    settings = null;
     if (p) |new| {
         if (place) |old| if (old.eql(new)) return;
         opened_at = last_read.get(new.key()) orelse 0;
