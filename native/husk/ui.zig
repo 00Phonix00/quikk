@@ -123,6 +123,8 @@ pub const Ui = struct {
     record: bool = false,
     /// Set while drawing when a size turned out different, to draw once more right away.
     again: bool = false,
+    /// The other mouse button was just pressed.
+    context: bool = false,
     names: std.ArrayList(Named) = .empty,
     words: std.ArrayList(u8) = .empty,
 
@@ -162,6 +164,7 @@ pub const Ui = struct {
         if (u.tip_id != 0 and u.now - u.tip_since > 550 and !u.down) u.drawTip();
         u.pressed = false;
         u.released = false;
+        u.context = false;
         u.wheel = 0;
         u.command = "";
     }
@@ -194,6 +197,13 @@ pub const Ui = struct {
     /// A click that landed outside `r`, for closing things.
     pub fn clickedOutside(u: *const Ui, r: Rect) bool {
         return u.pressed and !r.has(u.mx, u.my) and u.last_layers.items.len <= u.layer;
+    }
+
+    /// Whether this was just clicked with the other mouse button.
+    pub fn asked(u: *Ui, hover: bool) bool {
+        if (!hover or !u.context) return false;
+        u.context = false;
+        return true;
     }
 
     pub fn is(u: *Ui, command: []const u8) bool {

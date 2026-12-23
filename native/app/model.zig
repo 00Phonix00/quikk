@@ -107,7 +107,11 @@ pub const Message = struct {
 };
 pub const Channel = struct { id: []const u8, name: []const u8, voice: bool, messages: []*Message = &.{} };
 pub const Category = struct { id: []const u8, name: []const u8, channels: std.ArrayList(*Channel) = .empty };
+pub const Gone = core.rules.Gone;
 pub const Profile = struct { name: []const u8, bio: []const u8, at: i64 };
+
+/// People whose messages we do not want to see.
+pub var blocked: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
 
 const Item = struct { id: Hash, author: Hash, at: i64, body: Body };
 
@@ -118,6 +122,15 @@ pub const Space = struct {
     items: std.ArrayList(Item) = .empty,
     keep: std.heap.ArenaAllocator = .init(gpa),
     stale: bool = true,
+
+    // What the node says about who may be here.
+    version: u32 = 0,
+    /// The owner can prove it. Servers from before that have an owner in name only.
+    proven: ?Hash = null,
+    /// We were removed.
+    outside: bool = false,
+    gone: std.AutoArrayHashMapUnmanaged(Hash, Gone) = .empty,
+    wiped: std.AutoArrayHashMapUnmanaged(Hash, i64) = .empty,
 
     // Everything below is rebuilt from `items`.
     view: std.heap.ArenaAllocator = .init(gpa),
@@ -166,10 +179,9 @@ pub const Space = struct {
         var found: std.AutoHashMapUnmanaged(Hash, *Message) = .empty;
         var lists: std.StringArrayHashMapUnmanaged(std.ArrayList(*Message)) = .empty;
         var members: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
-        for (s.items.items) |e| if (e.body.t == .server) {
-            s.owner = e.author;
-            break;
-        };
+        s.owner = s.proven orelse for (s.items.items) |e| {
+            if (e.body.t == .server) break e.author;
+        } else null;
         // First what exists, then what changed it: clocks differ, so a reaction can be dated
         // before the message it belongs to.
         for (s.items.items) |e| if (e.body.t == .category) {
@@ -179,7 +191,10 @@ pub const Space = struct {
         };
         for (s.items.items) |e| {
             const b = e.body;
-            try members.put(a, e.author, {});
+            const left = s.gone.get(e.author);
+            if (left) |x| if (x.ban and e.at > x.at) continue;
+            // Somebody kicked is back once they do something again.
+            if (left == null or (!left.?.ban and e.at > left.?.at)) try members.put(a, e.author, {});
             switch (b.t) {
                 .server => if (same(e.author, s.owner.?)) {
                     s.name = b.name;
@@ -192,6 +207,8 @@ pub const Space = struct {
                 },
                 .msg => {
                     if ((s.peer == null) != (b.channel.len > 0)) continue;
+                    if (blocked.contains(e.author)) continue;
+                    if (s.wiped.get(e.author)) |until| if (e.at <= until) continue;
                     const m = try a.create(Message);
                     m.* = .{ .id = e.id, .author = e.author, .at = e.at, .text = b.text, .reply = b.reply };
                     const list = try lists.getOrPutValue(a, b.channel, .empty);
@@ -207,14 +224,16 @@ pub const Space = struct {
                 .edit, .delete, .react, .pin => found.get(b.target) orelse continue,
                 else => continue,
             };
-            // Only the author may change or delete a message.
+            if (blocked.contains(e.author)) continue;
+            // Only the author may change a message, and the owner may delete any.
             const mine = same(m.author, e.author);
+            const boss = s.proven != null and same(s.proven.?, e.author);
             switch (b.t) {
                 .edit => if (mine) {
                     m.text = b.text;
                     m.edited = e.at;
                 },
-                .delete => if (mine) {
+                .delete => if (mine or boss) {
                     m.gone = true;
                 },
                 .pin => m.pinned = b.on,
@@ -349,6 +368,31 @@ pub const Model = struct {
             mine.* = .{ .id = s.id, .peer = s.peer, .given_name = gpa.dupe(u8, s.name) catch return };
             m.spaces.append(gpa, mine) catch return;
         };
+        // Servers we left.
+        var k: usize = 0;
+        while (k < m.spaces.items.len) {
+            const s = m.spaces.items[k];
+            const there = n.findSpace(s.id) orelse {
+                _ = m.spaces.orderedRemove(k);
+                s.keep.deinit();
+                s.view.deinit();
+                s.items.deinit(gpa);
+                s.gone.deinit(gpa);
+                s.wiped.deinit(gpa);
+                gpa.destroy(s);
+                continue;
+            };
+            k += 1;
+            if (there.rules.version == s.version) continue;
+            s.version = there.rules.version;
+            s.proven = there.rules.owner;
+            s.outside = there.rules.outside;
+            s.gone.deinit(gpa);
+            s.wiped.deinit(gpa);
+            s.gone = there.rules.gone.clone(gpa) catch .empty;
+            s.wiped = there.rules.wiped.clone(gpa) catch .empty;
+            s.stale = true;
+        }
         for (n.events.items[m.seen..]) |e| if (m.space(e.space)) |s| s.add(e.id, e.author, e.at, e.body);
         m.seen = n.events.items.len;
         for (m.spaces.items) |s| if (s.stale) s.build();

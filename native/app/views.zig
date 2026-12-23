@@ -8,6 +8,7 @@ const models = @import("model.zig");
 const chat = @import("chat.zig");
 const dialogs = @import("dialogs.zig");
 const settings = @import("settings.zig");
+const menu = @import("menu.zig");
 const Ui = kit.Ui;
 const Rect = kit.Rect;
 const id = kit.id;
@@ -79,6 +80,7 @@ pub fn rail(u: *Ui, r: Rect) void {
         };
         if (any and !active) u.c.roundEach(.{ .x = 0, .y = y + 16, .w = 4, .h = 14 }, .{ 0, 4, 4, 0 }, kit.c.text);
         if (mine > 0) _ = kit.count(u, mine, 69, y + 30, kit.c.rail);
+        if (u.asked(t.hit.hover)) menu.open(u, .{ .server = s.id });
         if (t.hit.clicked) app.openServer(s.id);
         y += 56;
     }
@@ -137,6 +139,7 @@ fn homeList(u: *Ui, r: Rect) void {
         kit.avatar(u, p, x + 8, y + 7, 32, .{ .under = kit.c.side, .hover = d.hover, .key = k });
         _ = u.label(text(15, if (pings > 0) 700 else 550), p.name, x + 52, y + 1, 44, w - 60 - @as(f32, if (pings > 0) 36 else 0), if (active or d.hover or pings > 0) kit.c.text else kit.c.muted);
         if (pings > 0) _ = kit.count(u, pings, x + w - 8, y + 13, null);
+        if (u.asked(d.hover)) menu.open(u, .{ .person = who });
         if (d.clicked) app.openDirect(who);
         y += 46;
     }
@@ -185,14 +188,20 @@ fn channels(u: *Ui, r: Rect, s: *models.Space) void {
                     kit.icon(u, if (ch.voice) icons.volume_2 else icons.hash, x + 8, y + 10, 18, if (active) kit.c.accent_text else if (lit) kit.c.text else kit.c.muted);
                     _ = u.label(text(15, if (active) 600 else if (n.any) 700 else 400), ch.name, x + 34, box.y, box.h, w - 44 - @as(f32, if (n.pings > 0) 32 else 0), if (lit) kit.c.text else kit.c.muted);
                     if (n.pings > 0) _ = kit.count(u, n.pings, x + w - 8, y + 9, null);
+                    if (u.asked(b.hover)) menu.open(u, .{ .channel = p });
                     if (b.clicked) {
-                        if (ch.voice) app.joinVoice(p);
+                        if (ch.voice and !s.outside) app.joinVoice(p);
                         app.openChannel(s.id, ch.id);
                     }
                 }
                 y += 37.75;
                 if (ch.voice and !closed) for (app.inVoice(p)) |who| {
                     if (drawing) {
+                        const line: Rect = .{ .x = x + 28, .y = y, .w = w - 28, .h = 30 };
+                        const b = u.button(id(.{ "talker", &who.id }), std.fmt.allocPrint(app.arena(), "{s}, in voice", .{who.name}) catch "", line);
+                        if (b.hover) u.c.round(line, 8, kit.hoverColor());
+                        if (u.asked(b.hover)) menu.open(u, .{ .person = who.id });
+                        if (b.clicked) app.popover = .{ .kind = .{ .profile = who.id }, .anchor = line };
                         kit.avatar(u, who, x + 34, y + 4, 22, .{ .me = same(who.id, app.model.me) });
                         const talks = app.speaking(who.id);
                         if (talks) u.c.border(.{ .x = x + 32, .y = y + 2, .w = 26, .h = 26 }, @splat(9), 1.5, kit.c.online);
@@ -321,6 +330,7 @@ fn friends(u: *Ui, r: Rect) void {
         _ = u.label(kit.body, std.fmt.allocPrint(app.arena(), "#{s}", .{&p.tag}) catch "", left + 66 + nw, ty, 20.25, 80, kit.c.muted);
         if (!lone) _ = u.label(kit.body, p.bio, left + 66, y + 31, 20.25, w - 120, kit.c.muted);
         kit.icon(u, icons.message_circle, left + w - 30, y + 21, 20, kit.c.muted);
+        if (u.asked(b.hover)) menu.open(u, .{ .person = p.id });
         if (b.clicked) app.openDirect(p.id);
         y += 62;
     }
@@ -367,6 +377,7 @@ fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
             x += 21;
         }
         _ = u.label(text(15, 650), who.name, x, box.bottom() - 33.75, kit.line_height, box.right() - x - 12, kit.c.text);
+        if (u.asked(b.hover)) menu.open(u, .{ .person = who.id });
         if (b.clicked) app.popover = .{ .kind = .{ .profile = who.id }, .anchor = box };
     }
     u.endScroll(key, stage, content);
@@ -413,6 +424,7 @@ pub fn members(u: *Ui, r: Rect) void {
                 const away = p.presence == .offline;
                 kit.avatar(u, p, x + 8, y + 6, 34, .{ .me = same(p.id, app.model.me), .under = kit.c.side, .dim = away, .hover = b.hover, .key = k });
                 _ = u.label(text(15, 600), p.name, x + 54, y, 46, w - 62, kit.c.text.fade(if (away) 0.6 else 1));
+                if (u.asked(b.hover)) menu.open(u, .{ .person = p.id });
                 if (b.clicked) app.popover = .{ .kind = .{ .profile = p.id }, .anchor = box };
             }
             y += 46;

@@ -246,7 +246,14 @@ fn place(event: id) void {
     state.my = @floatCast(size.h - p.y);
     state.shift = msg(usize, event, "modifierFlags", .{}) & (1 << 17) != 0;
 }
-fn mouseDown(_: id, _: SEL, event: id) callconv(.c) void {
+fn rightMouseDown(_: id, _: SEL, event: id) callconv(.c) void {
+    place(event);
+    state.context = true;
+    present();
+}
+fn mouseDown(self: id, sel: SEL, event: id) callconv(.c) void {
+    // The other button, for those who have only one.
+    if (msg(usize, event, "modifierFlags", .{}) & (1 << 18) != 0) return rightMouseDown(self, sel, event);
     place(event);
     if (state.input != null) state.commitMark();
     msg(void, msg(id, view, "inputContext", .{}), "discardMarkedText", .{});
@@ -450,6 +457,7 @@ pub fn run(o: Options) !void {
         .{ .sel = "isFlipped", .imp = @ptrCast(&yes), .types = "B@:" },
         .{ .sel = "acceptsFirstMouse:", .imp = @ptrCast(&yesTo), .types = "B@:@" },
         .{ .sel = "mouseDown:", .imp = @ptrCast(&mouseDown), .types = "v@:@" },
+        .{ .sel = "rightMouseDown:", .imp = @ptrCast(&rightMouseDown), .types = "v@:@" },
         .{ .sel = "mouseUp:", .imp = @ptrCast(&mouseUp), .types = "v@:@" },
         .{ .sel = "mouseMoved:", .imp = @ptrCast(&mouseMoved), .types = "v@:@" },
         .{ .sel = "mouseDragged:", .imp = @ptrCast(&mouseMoved), .types = "v@:@" },
@@ -540,12 +548,16 @@ fn testLine(text: []const u8) void {
     const cmd = text[0..cut];
     const arg = if (cut < text.len) text[cut + 1 ..] else "";
     const eq = std.mem.eql;
-    if (eq(u8, cmd, "click") or eq(u8, cmd, "hover")) {
+    if (eq(u8, cmd, "click") or eq(u8, cmd, "hover") or eq(u8, cmd, "menu")) {
         present();
         const r = findName(arg) orelse return answer(.{ .@"error" = "not on screen" });
         state.mx = r.x + r.w / 2;
         state.my = r.y + r.h / 2;
         present();
+        if (cmd[0] == 'm') {
+            state.context = true;
+            present();
+        }
         if (cmd[0] == 'c') {
             state.down = true;
             state.pressed = true;

@@ -9,6 +9,7 @@ const emoji = @import("emoji.zig");
 const models = @import("model.zig");
 const chat = @import("chat.zig");
 const settings = @import("settings.zig");
+const menu = @import("menu.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
 const Rect = kit.Rect;
@@ -25,6 +26,7 @@ var problem: []const u8 = "";
 var my_code: []const u8 = "";
 var copied_at: i64 = -9999;
 var voice = false;
+var wipe = false;
 var choice: usize = 0;
 var measured: f32 = 0;
 
@@ -50,6 +52,7 @@ pub fn open(d: app.Dialog) void {
     problem = "";
     copied_at = -9999;
     voice = false;
+    wipe = false;
     choice = 0;
     switch (d) {
         .friend => my_code = app.invite(null),
@@ -156,6 +159,9 @@ pub fn draw(u: *Ui) void {
             finish(u, p);
         },
         .channel => |c| channel(u, c.space, c.category),
+        .remove => |x| remove(u, x.space, x.who, x.ban),
+        .banned => |s| bannedPeople(u, s),
+        .leave => |s| leave(u, s),
     }
 }
 
@@ -217,6 +223,84 @@ fn channel(u: *Ui, space: app.Hash, category: []const u8) void {
     p.y += 16;
     if ((act(u, &p, "Create channel", .{ .kind = .primary, .enabled = final.len > 0 }) or f.submit) and final.len > 0) {
         app.createChannel(space, category, final, voice);
+        app.closeDialog(u);
+    }
+    finish(u, p);
+}
+
+// ---------------------------------------------------------------- who may be here
+
+/// Two buttons at the right. Returns whether the first was pressed, and closes on the second.
+fn choose(u: *Ui, p: *Page, yes: []const u8, no: []const u8) bool {
+    const w = kit.buttonWidth(u, yes);
+    const nw = kit.buttonWidth(u, no);
+    const done = kit.button(u, id(.{"yes"}), yes, .{ .x = p.x + p.w - w, .y = p.y, .w = w, .h = kit.button_height }, .{ .kind = .danger });
+    if (kit.button(u, id(.{"no"}), no, .{ .x = p.x + p.w - w - 10 - nw, .y = p.y, .w = nw, .h = kit.button_height }, .{})) app.closeDialog(u);
+    p.y += kit.button_height;
+    return done;
+}
+
+fn remove(u: *Ui, space: app.Hash, who: app.Hash, ban: bool) void {
+    const s = app.model.space(space) orelse return app.closeDialog(u);
+    const person = app.model.person(who);
+    var p = begin(u, print("{s} {s}?", .{ if (ban) "Ban" else "Kick", person.name }));
+    if (s.proven == null) {
+        say(u, &p, "This server was made before Quikk could remove people, so nobody can prove they own it. Create a new server to be able to kick and ban.", kit.c.text);
+        return finish(u, p);
+    }
+    say(u, &p, if (ban)
+        "They lose access now and can't come back, even with a new code, until you unban them. They keep what they have already received."
+    else
+        "They lose access now, but can come back with a new code. They keep what they have already received.", kit.c.text);
+    p.y += 12;
+    say(u, &p, "Invite codes you sent before stop working for everybody.", kit.c.muted);
+    p.y += 16;
+    const b = u.button(id(.{"wipe"}), "Also remove their messages", .{ .x = p.x, .y = p.y, .w = 230, .h = kit.line_height });
+    const box: Rect = .{ .x = p.x, .y = p.y + 2.5, .w = 17, .h = 17 };
+    if (wipe) {
+        u.c.round(box, 5, kit.c.accent);
+        u.c.svg("M6 12.5l4 4 8-9", box.x, box.y, 24, 17, .{ .stroke = 3 }, 0, kit.c.ink);
+    } else u.c.border(box, @splat(5), 1.5, if (b.hover) kit.c.muted else kit.c.offline);
+    _ = u.label(kit.body, "Also remove their messages", p.x + 26, p.y, kit.line_height, p.w, kit.c.text);
+    if (b.clicked) wipe = !wipe;
+    p.y += kit.line_height + 20;
+    if (choose(u, &p, if (ban) "Ban" else "Kick", "Cancel")) {
+        app.removePerson(space, who, ban, wipe);
+        app.closeDialog(u);
+    }
+    finish(u, p);
+}
+
+fn bannedPeople(u: *Ui, space: app.Hash) void {
+    const s = app.model.space(space) orelse return app.closeDialog(u);
+    var p = begin(u, "Banned people");
+    var any = false;
+    for (s.gone.keys(), s.gone.values()) |who, x| {
+        if (!x.ban) continue;
+        any = true;
+        const person = app.model.person(who);
+        kit.avatar(u, person, p.x, p.y + 2, 34, .{ .key = id(.{ "gone", &who }) });
+        const w = kit.buttonWidth(u, "Unban");
+        _ = u.label(text(15, 600), app.handleOf(person), p.x + 46, p.y, 38, p.w - 56 - w, kit.c.text);
+        if (kit.button(u, id(.{ "unban", &who }), "Unban", .{ .x = p.x + p.w - w, .y = p.y, .w = w, .h = kit.button_height }, .{ .name = print("Unban {s}", .{person.name}) })) {
+            app.unban(space, who);
+            break;
+        }
+        p.y += 48;
+    }
+    say(u, &p, if (any) "After an unban, send them a new code so they can come back." else "Nobody is banned. To ban somebody, right-click them.", kit.c.muted);
+    finish(u, p);
+}
+
+fn leave(u: *Ui, space: app.Hash) void {
+    const s = app.model.space(space) orelse return app.closeDialog(u);
+    var p = begin(u, print("Leave {s}?", .{s.name}));
+    say(u, &p, if (menu.owns(s))
+        "It is your server. If you leave, nobody can kick or ban people any more, and you need a code to come back."
+    else if (s.outside) "It disappears from your list." else "It disappears from your list, and you need a new code to come back.", kit.c.text);
+    p.y += 20;
+    if (choose(u, &p, "Leave server", "Stay")) {
+        app.leaveServer(space);
         app.closeDialog(u);
     }
     finish(u, p);
@@ -349,24 +433,28 @@ pub fn drawPopover(u: *Ui) void {
         .profile => 274,
         .emoji => 306,
         .search, .pins => 382,
+        .menu => menu.width,
     };
     if (pop.fresh) {
         pop.fresh = false;
         query.clearRetainingCapacity();
         if (pop.kind != .profile) u.focus = 0;
+        pop_height = 0;
         _ = u.scrolls.remove(id(.{"results"}));
     }
     const a = pop.anchor;
     const h = pop_height;
-    const below = a.bottom() + 8 + h <= u.h;
+    const is_menu = pop.kind == .menu;
+    const space: f32 = if (is_menu) 2 else 8;
+    const below = a.bottom() + space + h <= u.h;
     const r: Rect = .{
-        .x = std.math.clamp(a.right() - w, 8, u.w - w - 8),
-        .y = std.math.clamp(if (below) a.bottom() + 8 else a.y - h - 8, 8, @max(8, u.h - h - 8)),
+        .x = std.math.clamp(if (is_menu and a.w == 0) a.x + 2 else a.right() - w, 8, u.w - w - 8),
+        .y = std.math.clamp(if (below) a.bottom() + space else a.y - h - space, 8, @max(8, u.h - h - 8)),
         .w = w,
         .h = h,
     };
     u.openLayer(r, false);
-    if (u.clickedOutside(r)) return app.closePopover(u);
+    if (u.clickedOutside(r) or (u.context and !r.has(u.mx, u.my))) return app.closePopover(u);
     u.c.shadow(r, 14, 40, 16, kit.c.shadow);
     u.c.round(r, 14, kit.c.raised);
     const inner = r.inset(1, 1);
@@ -375,6 +463,7 @@ pub fn drawPopover(u: *Ui) void {
         .profile => |who| profile(u, inner, who),
         .emoji => |to| emojis(u, inner, to),
         .search, .pins => results(u, inner, pop.kind == .pins),
+        .menu => |t| menu.draw(u, inner, t, a),
     };
     u.c.popClip();
     u.c.border(r, @splat(14), 1, kit.c.line);
@@ -409,7 +498,10 @@ fn profile(u: *Ui, r: Rect, who: app.Hash) f32 {
     if (p.bio.len > 0) y += u.paragraph(kit.body, p.bio, x, y, kit.line_height, w, kit.c.muted) + 5;
     y += 10;
     const label = if (mine) "Edit profile" else "Message";
-    if (kit.button(u, id(.{"profile-act"}), label, .{ .x = x, .y = y, .w = w, .h = kit.button_height }, .{ .kind = .primary, .name = if (mine) label else "Message them" })) {
+    const more: Rect = .{ .x = x + w - kit.button_height, .y = y, .w = kit.button_height, .h = kit.button_height };
+    u.c.round(more, 9, kit.activeColor());
+    if (kit.iconButton(u, id(.{"profile-more"}), "More", icons.ellipsis, more, .{})) menu.openAt(.{ .person = who }, more);
+    if (kit.button(u, id(.{"profile-act"}), label, .{ .x = x, .y = y, .w = w - kit.button_height - 8, .h = kit.button_height }, .{ .kind = .primary, .name = if (mine) label else "Message them" })) {
         app.closePopover(u);
         if (mine) settings.open(.profile) else app.openDirect(who);
     }

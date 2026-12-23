@@ -264,15 +264,10 @@ pub fn remove(n: *Node, s: *Space, who: Hash, ban: bool, wipe: bool) !void {
     const a = arena.allocator();
     var stay: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
     try stay.put(a, me, {});
-    for (n.events.items) |e| if (eql(e.space, s.id)) try stay.put(a, e.author, {});
+    // Somebody who was removed only counts for what they did since, with a new code.
+    for (n.events.items) |e| if (eql(e.space, s.id))
+        if (if (s.rules.gone.get(e.author)) |x| !x.ban and e.at > x.at else true) try stay.put(a, e.author, {});
     for (n.peers.items) |p| if (p.shares(s.id)) try stay.put(a, p.id(), {});
-    for (s.rules.gone.keys()) |x| {
-        // Somebody who came back with a new code is here again.
-        const back = !banned(s, x) and for (n.peers.items) |p| {
-            if (eql(p.id(), x) and p.shares(s.id)) break true;
-        } else false;
-        if (!back) _ = stay.orderedRemove(x);
-    }
     _ = stay.orderedRemove(who);
 
     const key = sys.randomBytes(32);

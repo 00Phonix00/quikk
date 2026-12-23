@@ -8,6 +8,7 @@ const models = @import("model.zig");
 const markdown = @import("markdown.zig");
 const views = @import("views.zig");
 const dialogs = @import("dialogs.zig");
+const menu = @import("menu.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
 const Rect = kit.Rect;
@@ -184,8 +185,12 @@ fn list(u: *Ui, r: Rect, title: []const u8, peer: ?models.Person) void {
             } else flash = null;
         };
         _ = item(u, m, r.x, y, r.w, true, hover);
+        if (visible and !is_editing and u.asked(u.over(box))) menu.open(u, .{ .message = m.id });
     }
     tools = null;
+    if (app.here()) |s| if (s.outside) {
+        lit = null;
+    };
     if (lit) |l| if (app.editing == null or !same(app.editing.?, l.m.id)) toolbar(u, l.m, r.right() - 20, l.top - 16);
     u.endScroll(key, r, content);
 }
@@ -234,6 +239,7 @@ fn item(u: *Ui, m: *Message, x: f32, top: f32, w: f32, drawing: bool, hover: boo
             const n = u.button(id(.{ "name", &m.id }), author.name, name);
             _ = u.label(kit.strong, author.name, cx, y, kit.line_height, nw, kit.c.text);
             if (n.hover) u.c.rect(.{ .x = cx, .y = y + 18, .w = nw, .h = 1 }, kit.c.text);
+            if (u.asked(b.hover or n.hover)) menu.open(u, .{ .person = m.author });
             if (b.clicked or n.clicked) app.popover = .{ .kind = .{ .profile = m.author }, .anchor = if (b.clicked) face else name };
             var tx = cx + nw + 9;
             tx += u.label(text(12, 400), clock(m.at), tx, y + 1, kit.line_height, 100, kit.c.muted) + 9;
@@ -345,7 +351,8 @@ fn toolbar(u: *Ui, m: *Message, right: f32, y: f32) void {
     const mine = same(m.author, app.model.me);
     const asking = confirming != null and same(confirming.?, m.id);
     const question = "Delete this message?";
-    const n: f32 = if (mine) 6 else 4;
+    const deletes = app.mayDelete(m);
+    const n: f32 = 4 + @as(f32, if (mine) 1 else 0) + @as(f32, if (deletes) 1 else 0);
     const w: f32 = if (asking) u.t.width(text(14, 400), question) + 16 + 56 + 64 + 14 else n * 32 + 4;
     const box: Rect = .{ .x = right - w, .y = y, .w = w, .h = 34 };
     tools = .{ .id = m.id, .rect = box };
@@ -363,29 +370,35 @@ fn toolbar(u: *Ui, m: *Message, right: f32, y: f32) void {
         }
         return;
     }
-    const Tool = enum { react, reply, pin, copy, edit, delete };
     const looks = [_]struct { []const u8, []const u8 }{ .{ "React", icons.smile_plus }, .{ "Reply", icons.reply }, .{ if (m.pinned) "Unpin" else "Pin", icons.pin }, .{ "Copy text", icons.copy }, .{ "Edit", icons.pencil }, .{ "Delete", icons.trash_2 } };
+    var at = box.x + 3;
     for (looks, 0..) |l, i| {
         const tool: Tool = @enumFromInt(i);
-        if (!mine and (tool == .edit or tool == .delete)) break;
-        const r: Rect = .{ .x = box.x + 3 + 32 * @as(f32, @floatFromInt(i)), .y = y + 3, .w = 30, .h = 28 };
+        if ((!mine and tool == .edit) or (!deletes and tool == .delete)) continue;
+        const r: Rect = .{ .x = at, .y = y + 3, .w = 30, .h = 28 };
+        at += 32;
         if (!kit.iconButton(u, id(.{ "tool", i }), l[0], l[1], r, .{ .size = 17, .pressed = tool == .pin and m.pinned })) continue;
-        switch (tool) {
-            .react => app.popover = .{ .kind = .{ .emoji = m.id }, .anchor = r },
-            .reply => {
-                app.reply_to = m.id;
-                u.focus = 0;
-            },
-            .pin => app.pin(m),
-            .copy => husk.copy(m.text),
-            .edit => {
-                app.editing = m.id;
-                edit_text.clearRetainingCapacity();
-                edit_text.appendSlice(gpa, m.text) catch {};
-                u.setFocus(id(.{"edit"}), &edit_text);
-            },
-            .delete => confirming = m.id,
-        }
+        doTo(u, m, tool, r);
+    }
+}
+
+pub const Tool = enum { react, reply, pin, copy, edit, delete };
+pub fn doTo(u: *Ui, m: *Message, tool: Tool, r: Rect) void {
+    switch (tool) {
+        .react => app.popover = .{ .kind = .{ .emoji = m.id }, .anchor = r },
+        .reply => {
+            app.reply_to = m.id;
+            u.focus = 0;
+        },
+        .pin => app.pin(m),
+        .copy => husk.copy(m.text),
+        .edit => {
+            app.editing = m.id;
+            edit_text.clearRetainingCapacity();
+            edit_text.appendSlice(gpa, m.text) catch {};
+            u.setFocus(id(.{"edit"}), &edit_text);
+        },
+        .delete => confirming = m.id,
     }
 }
 
@@ -394,6 +407,11 @@ fn toolbar(u: *Ui, m: *Message, right: f32, y: f32) void {
 const composer_options: husk.ui.FieldOptions = .{ .multiline = true, .max = models.max_text };
 
 fn composer(u: *Ui, r: Rect, key: u64, buf: *kit.Buffer, field_h: f32, title: []const u8, direct: bool) void {
+    if (app.here()) |s| if (s.outside) {
+        u.c.round(r, 13, kit.c.side);
+        _ = u.label(kit.body, "You are no longer in this server. Right-click it on the left to remove it.", r.x + 17, r.y, r.h, r.w - 34, kit.c.muted);
+        return;
+    };
     var y = r.y;
     if (app.reply_to) |to| {
         u.c.roundEach(.{ .x = r.x, .y = y, .w = r.w, .h = 42 }, .{ 13, 13, 0, 0 }, kit.c.side);

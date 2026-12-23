@@ -1625,6 +1625,31 @@ pub const Node = struct {
             try rules.remove(n, s, try sys.unhex(32, x.id), eql(x.value, "ban"), x.wipe);
             return "{}";
         }
+        if (eql(cmd, "leave")) {
+            const space = try sys.unhex(32, x.space);
+            const i = for (n.spaces.items, 0..) |*s, i| {
+                if (eql(&s.id, &space)) break i;
+            } else return error.UnknownSpace;
+            if (n.spaces.items[i].peer != null) return error.UnknownSpace;
+            if (n.voice) |v| if (eql(&v.space, &space)) {
+                n.voice = null;
+            };
+            _ = n.spaces.orderedRemove(i);
+            for (n.peers.items) |p| {
+                for (p.shared.items, 0..) |s, k| if (eql(&s, &space)) {
+                    _ = p.shared.orderedRemove(k);
+                    break;
+                };
+                if (p.ready and !p.network) {
+                    n.sendTags(p);
+                    n.sendVoice(p);
+                }
+            }
+            n.relay.stale = true;
+            n.save();
+            n.emitState();
+            return "{}";
+        }
         if (eql(cmd, "unban")) {
             const s = n.findSpace(try sys.unhex(32, x.space)) orelse return error.UnknownSpace;
             try rules.unban(n, s, try sys.unhex(32, x.id));

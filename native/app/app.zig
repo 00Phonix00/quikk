@@ -10,6 +10,7 @@ const chat = @import("chat.zig");
 const dialogs = @import("dialogs.zig");
 const pages = @import("settings.zig");
 const sound = @import("sound.zig");
+const menu = @import("menu.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
 const Buffer = kit.Buffer;
@@ -60,11 +61,11 @@ pub const Place = struct {
 };
 
 pub const Popover = struct {
-    kind: union(enum) { profile: Hash, emoji: ?Hash, search, pins },
+    kind: union(enum) { profile: Hash, emoji: ?Hash, search, pins, menu: menu.Target },
     anchor: kit.Rect,
     fresh: bool = true,
 };
-pub const Dialog = union(enum) { welcome, relay, switcher, friend, server, invite: Hash, channel: struct { space: Hash, category: []const u8 } };
+pub const Dialog = union(enum) { welcome, relay, switcher, friend, server, invite: Hash, banned: Hash, leave: Hash, remove: struct { space: Hash, who: Hash, ban: bool }, channel: struct { space: Hash, category: []const u8 } };
 
 pub var server: ?Hash = null;
 pub var place: ?Place = null;
@@ -99,6 +100,7 @@ const Prefs = struct {
     bio: []const u8 = "",
     lastRead: std.json.ArrayHashMap(i64) = .{},
     opened: []const []const u8 = &.{},
+    blocked: []const []const u8 = &.{},
 };
 
 pub fn start(n: *core.node.Node) void {
@@ -111,6 +113,8 @@ pub fn start(n: *core.node.Node) void {
         my_bio = p.bio;
         last_read = p.lastRead.map;
         for (p.opened) |x| opened.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
+        for (p.blocked) |x| models.blocked.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
+        hushBlocked();
     } else |_| {}
     if (my_name.len == 0) dialogs.open(.welcome);
 }
@@ -119,7 +123,9 @@ fn save() void {
     const a = arena();
     var ids: std.ArrayList([]const u8) = .empty;
     for (opened.keys()) |k| ids.append(a, a.dupe(u8, &std.fmt.bytesToHex(k, .lower)) catch return) catch return;
-    const p: Prefs = .{ .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .lastRead = .{ .map = last_read }, .opened = ids.items };
+    var no: std.ArrayList([]const u8) = .empty;
+    for (models.blocked.keys()) |k| no.append(a, hexOf(k)) catch return;
+    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .lastRead = .{ .map = last_read }, .opened = ids.items };
     _ = run("prefs", .{ .value = json(p) });
 }
 
@@ -180,10 +186,16 @@ pub fn closeDialog(u: *Ui) void {
 fn sync() void {
     model.sync(my_name, my_bio);
     chat.forget();
+    if (server) |s| if (model.space(s) == null) openHome();
+    if (voice) |v| if (model.space(v.space)) |s| {
+        if (s.outside) leaveVoice();
+    } else leaveVoice();
     // Being in a space means introducing yourself in it.
     if (my_name.len > 0) for (model.spaces.items) |s| {
+        if (s.outside) continue;
         const known = s.profiles.get(model.me);
-        if (known == null or !std.mem.eql(u8, known.?.name, my_name) or !std.mem.eql(u8, known.?.bio, my_bio))
+        const back = if (s.gone.get(model.me)) |x| known != null and known.?.at <= x.at else false;
+        if (known == null or back or !std.mem.eql(u8, known.?.name, my_name) or !std.mem.eql(u8, known.?.bio, my_bio))
             _ = post(s.id, .{ .t = "profile", .name = my_name, .bio = my_bio });
     };
     // A server that just finished loading opens on its first channel.
@@ -208,6 +220,8 @@ pub fn explain(e: anyerror) []const u8 {
         error.HandleTaken => "Somebody already has that name and number.",
         error.AlreadyCertified => "You already have a certified name.",
         error.BadAddress => "Write it like example.org:47110.",
+        error.Removed => "You are no longer in this server.",
+        error.NotTheOwner => "Only the owner can do that.",
         error.TooLong => "That is too long to send.",
         error.NoRelay => "No relay is connected, so friends could not reach you. Add one in Settings, or connect directly there.",
         else => std.fmt.allocPrint(gpa, "Something went wrong ({t}).", .{e}) catch "Something went wrong.",
@@ -408,15 +422,49 @@ pub fn pin(m: *const models.Message) void {
     _ = postHere(.{ .t = "pin", .target = hexOf(m.id), .on = !m.pinned });
 }
 
+pub fn mayDelete(m: *const models.Message) bool {
+    if (same(m.author, model.me)) return true;
+    const s = here() orelse return false;
+    return s.proven != null and same(s.proven.?, model.me);
+}
+/// Hides somebody everywhere, only for us.
+pub fn setBlocked(who: Hash, on: bool) void {
+    if (on) models.blocked.put(gpa, who, {}) catch return else _ = models.blocked.orderedRemove(who);
+    hushBlocked();
+    for (model.spaces.items) |s| s.stale = true;
+    save();
+    sync();
+}
+/// Read from another thread, so every change is a new list.
+var hushed: std.atomic.Value(?*const []const Hash) = .init(null);
+fn hushBlocked() void {
+    const all = gpa.create([]const Hash) catch return;
+    all.* = gpa.dupe(Hash, models.blocked.keys()) catch return;
+    hushed.store(all, .release);
+}
+/// Kicks or bans somebody from a server of ours.
+pub fn removePerson(space: Hash, who: Hash, ban: bool, wipe: bool) void {
+    _ = run("remove", .{ .space = hexOf(space), .id = hexOf(who), .value = if (ban) "ban" else "kick", .wipe = wipe });
+    sync();
+}
+pub fn unban(space: Hash, who: Hash) void {
+    _ = run("unban", .{ .space = hexOf(space), .id = hexOf(who) });
+    sync();
+}
+pub fn leaveServer(space: Hash) void {
+    _ = run("leave", .{ .space = hexOf(space) });
+    sync();
+}
+
 fn newId() []const u8 {
     return arena().dupe(u8, &std.fmt.bytesToHex(core.sys.randomBytes(8), .lower)) catch "";
 }
 pub fn createServer(name: []const u8) void {
     const answer = run("create", .{ .name = name }) orelse return;
-    const r = std.json.parseFromSliceLeaky(struct { space: []const u8 }, arena(), answer, .{}) catch return;
+    const r = std.json.parseFromSliceLeaky(struct { space: []const u8, seed: []const u8 }, arena(), answer, .{}) catch return;
     const space = core.sys.unhex(32, r.space) catch return;
     const texts, const voices, const general = .{ newId(), newId(), newId() };
-    if (!post(space, .{ .t = "server", .name = name })) return;
+    if (!post(space, .{ .t = "server", .name = name, .seed = r.seed })) return;
     if (!post(space, .{ .t = "category", .id = texts, .name = "Text" })) return;
     if (!post(space, .{ .t = "category", .id = voices, .name = "Voice" })) return;
     if (!post(space, .{ .t = "channel", .id = general, .category = texts, .name = "general", .kind = "text" })) return;
@@ -483,6 +531,7 @@ fn sendSound(packet: []const u8) void {
     node.speak(packet);
 }
 pub fn hear(from: Hash, packet: []const u8) void {
+    if (hushed.load(.acquire)) |all| for (all.*) |x| if (same(x, from)) return;
     sound.hear(from, packet);
 }
 pub fn speaking(who: Hash) bool {
