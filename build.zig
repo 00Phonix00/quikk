@@ -102,7 +102,7 @@ fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
         }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
-    for ([_][]const u8{ "path", "canvas", "truetype" }) |name| {
+    for ([_][]const u8{ "path", "canvas", "truetype", "emoji" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/husk/{s}.zig", .{name})),
             .target = target,
@@ -111,7 +111,7 @@ fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
         }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
-    for ([_][]const u8{ "model", "markdown", "sound", "pictures" }) |name| {
+    for ([_][]const u8{ "model", "markdown", "syntax", "sound", "pictures" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/app/{s}.zig", .{name})),
             .target = target,

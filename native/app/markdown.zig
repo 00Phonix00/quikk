@@ -1,5 +1,6 @@
 //! Splits message text into styled runs. Nothing here can fail: odd input is just text.
 const std = @import("std");
+const syntax = @import("syntax.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Run = struct {
@@ -9,7 +10,7 @@ pub const Run = struct {
     italic: bool = false,
     strike: bool = false,
 };
-pub const Block = struct { kind: enum { text, quote, code }, runs: []const Run = &.{}, text: []const u8 = "" };
+pub const Block = struct { kind: enum { text, quote, code }, runs: []const Run = &.{}, text: []const u8 = "", lang: ?*const syntax.Lang = null };
 
 fn isWord(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
@@ -105,12 +106,18 @@ pub fn parse(a: Allocator, source: []const u8) Allocator.Error![]Block {
         try lines(a, rest[0..start], &out);
         var code = rest[start + 3 .. end];
         // The first line may name the language.
+        var lang: ?*const syntax.Lang = null;
         if (std.mem.indexOfScalar(u8, code, '\n')) |n| {
-            for (code[0..n]) |c| {
-                if (!isWord(c)) break;
-            } else code = code[n + 1 ..];
+            const name = std.mem.trimEnd(u8, code[0..n], " \r");
+            lang = syntax.find(name);
+            const word = for (name) |c| {
+                if (!isWord(c)) break false;
+            } else true;
+            if (word or lang != null) code = code[n + 1 ..];
         }
-        try out.append(a, .{ .kind = .code, .text = std.mem.trimEnd(u8, code, "\n") });
+        // Fonts have no picture for a tab.
+        const spaced = try std.mem.replaceOwned(u8, a, std.mem.trimEnd(u8, code, "\n"), "\t", "    ");
+        try out.append(a, .{ .kind = .code, .text = spaced, .lang = lang });
         rest = rest[end + 3 ..];
     }
     try lines(a, rest, &out);
@@ -176,6 +183,12 @@ test "styles, links, mentions and leftovers" {
     const parts = try parse(a, "> q\nafter\n```ts\nlet a\n```");
     try std.testing.expectEqual(3, parts.len);
     try eq("let a", parts[2].text);
+    try std.testing.expect(parts[2].lang == syntax.find("typescript").?);
+    const cpp = try parse(a, "```c++\n\tint a;\n```");
+    try eq("    int a;", cpp[0].text);
+    const odd_name = try parse(a, "```what\nx\n```");
+    try std.testing.expect(odd_name[0].lang == null);
+    try eq("x", odd_name[0].text);
     for ([_][]const u8{ "", "**", "***", "****", "`", "```", "@", "http://", "~~~~", "*\n*", "> " }) |odd| _ = try parse(a, odd);
     try std.testing.expect(mentions("yo @Ana#0427!", "Ana#0427"));
     try std.testing.expect(!mentions("yo @Ana#04271", "Ana#0427"));

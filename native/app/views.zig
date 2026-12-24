@@ -1,4 +1,4 @@
-//! The rail, both sidebars, the friends page, voice and the member list.
+//! The rail, both sidebars, the friends page and the member list.
 const std = @import("std");
 const husk = @import("husk");
 const app = @import("app.zig");
@@ -6,6 +6,7 @@ const kit = @import("kit.zig");
 const icons = @import("icons.zig");
 const models = @import("model.zig");
 const chat = @import("chat.zig");
+const call = @import("call.zig");
 const dialogs = @import("dialogs.zig");
 const settings = @import("settings.zig");
 const menu = @import("menu.zig");
@@ -252,7 +253,7 @@ fn userPanel(u: *Ui, r: Rect) void {
 pub fn main(u: *Ui, r: Rect) void {
     if (app.settings != null) return settings.page(u, r);
     if (app.place) |*p| {
-        if (app.channelHere()) |ch| if (ch.voice) return voice(u, r, ch, p.*);
+        if (app.channelHere()) |ch| if (ch.voice) return call.draw(u, r, ch, p.*);
         return chat.draw(u, r, p.*);
     }
     if (app.server) |s| {
@@ -344,93 +345,6 @@ fn friends(u: *Ui, r: Rect) void {
         _ = u.paragraph(kit.body, note, left + 10, y + 10, kit.line_height, w - 20, kit.c.muted);
     }
     u.endScroll(key, page, content);
-}
-
-// ---------------------------------------------------------------- voice
-
-fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
-    const joined = if (app.voice) |*v| v.eql(p) else false;
-    kit.topBar(u, r, icons.volume_2, ch.name, if (joined) app.voiceNote() else "", 0);
-    var stage: Rect = .{ .x = r.x + 16, .y = r.y + 72, .w = r.w - 32, .h = r.h - 72 - @as(f32, if (joined) 16 else 70) };
-    const people = app.inVoice(p);
-    // A screen takes the place, and the people line up below it.
-    var small = false;
-    if (joined) if (share.watching) |who| {
-        for (people) |x| {
-            if (same(x.id, who) and x.sharing) small = true;
-        }
-        if (!small) share.watch(null);
-    };
-    if (small) {
-        const strip = 116;
-        const screen: Rect = .{ .x = stage.x, .y = stage.y, .w = stage.w, .h = stage.h - strip - 12 };
-        const who = app.model.person(share.watching.?);
-        const hover = u.over(screen);
-        const shown = share.draw(u, screen);
-        if (shown == null) {
-            u.c.round(screen, 16, kit.c.rail);
-            const note = std.fmt.allocPrint(app.arena(), "Waiting for {s}'s screen", .{who.name}) catch "";
-            _ = u.label(kit.body, note, screen.x + (screen.w - u.t.width(kit.body, note)) / 2, screen.y + screen.h / 2 - 11, kit.line_height, screen.w, kit.c.muted);
-        }
-        const leave = "Stop watching";
-        const lw = kit.buttonWidth(u, leave);
-        if (hover or u.record) {
-            const box: Rect = .{ .x = screen.x + (screen.w - lw) / 2, .y = (shown orelse screen).bottom() - 14 - kit.button_height, .w = lw, .h = kit.button_height };
-            // The picture must not shine through.
-            u.c.round(box, 9, kit.c.main);
-            if (kit.button(u, id(.{"unwatch"}), leave, box, .{})) share.watch(null);
-        }
-        stage.y = stage.bottom() - strip;
-        stage.h = strip;
-    }
-    if (people.len == 0) {
-        const note = "Nobody is here yet.";
-        _ = u.label(kit.body, note, stage.x + (stage.w - u.t.width(kit.body, note)) / 2, stage.y + stage.h / 2 - 11, kit.line_height, stage.w, kit.c.muted);
-    }
-    // As many columns as fit, and tiles that share the height until they get too small.
-    const n = @max(1, people.len);
-    const columns = std.math.clamp(@as(usize, @trunc((stage.w + 12) / @as(f32, if (small) 172 else 252))), 1, n);
-    const rows: f32 = @floatFromInt((n + columns - 1) / columns);
-    const wide = if (small) @min(200, (stage.w + 12) / @as(f32, @floatFromInt(columns)) - 12) else (stage.w + 12) / @as(f32, @floatFromInt(columns)) - 12;
-    const high = if (small) stage.h else @max(170, (stage.h + 12) / rows - 12);
-    const face: f32 = if (small) 52 else 84;
-    const content = rows * (high + 12) - 12;
-    const key = id(.{"stage"});
-    const top = stage.y - u.scroll(key, stage, content);
-    for (people, 0..) |who, i| {
-        const box: Rect = .{ .x = stage.x + (wide + 12) * @as(f32, @floatFromInt(i % columns)), .y = top + (high + 12) * @as(f32, @floatFromInt(i / columns)), .w = wide, .h = high };
-        if (box.bottom() < stage.y or box.y > stage.bottom()) continue;
-        const mine = same(who.id, app.model.me);
-        const talks = app.speaking(who.id);
-        const k = id(.{ "tile", &who.id });
-        const b = u.button(k, std.fmt.allocPrint(app.arena(), "{s} in voice{s}", .{ who.name, if (talks) ", speaking" else "" }) catch "", box);
-        u.c.round(box, 16, kit.c.raised);
-        if (talks) u.c.border(box, @splat(16), 2, kit.c.online);
-        kit.avatar(u, who, box.x + (box.w - face) / 2, box.y + (box.h - face) / 2 - @as(f32, if (small) 12 else 0), face, .{ .me = mine, .hover = b.hover, .key = k });
-        var x = box.x + 12;
-        if (mine and app.muted) {
-            kit.icon(u, icons.mic_off, x, box.bottom() - 30, 15, kit.c.text);
-            x += 21;
-        }
-        _ = u.label(text(15, 650), who.name, x, box.bottom() - 33.75, kit.line_height, box.right() - x - 12, kit.c.text);
-        if (who.sharing) {
-            // Asks for the pictures, which are sent to nobody else.
-            const watch = "Watch screen";
-            const ww = kit.buttonWidth(u, watch);
-            kit.icon(u, icons.monitor_up, box.right() - 29, box.y + 12, 17, kit.c.accent_text);
-            if (joined and !mine and !small) if (kit.button(u, id(.{ "watch", &who.id }), watch, .{ .x = box.x + (box.w - ww) / 2, .y = box.y + box.h / 2 + 52, .w = ww, .h = kit.button_height }, .{ .name = std.fmt.allocPrint(app.arena(), "Watch {s}'s screen", .{who.name}) catch "" })) {
-                share.watch(who.id);
-                continue;
-            };
-        }
-        if (u.asked(b.hover)) menu.open(u, .{ .person = who.id });
-        if (b.clicked) app.pop(.{ .profile = who.id }, box);
-    }
-    u.endScroll(key, stage, content);
-    // Mute, deafen and leave are in the panel at the bottom left, on every page.
-    if (joined) return;
-    const w = kit.buttonWidth(u, "Join voice");
-    if (kit.button(u, id(.{"join"}), "Join voice", .{ .x = r.x + (r.w - w) / 2, .y = r.bottom() - 16 - kit.button_height, .w = w, .h = kit.button_height }, .{ .kind = .primary })) app.joinVoice(p);
 }
 
 // ---------------------------------------------------------------- members

@@ -196,7 +196,12 @@ pub fn date(arena: std.mem.Allocator, ms: i64, template: []const u8) []const u8 
 }
 var formatters: std.StringHashMapUnmanaged(id) = .empty;
 
+pub fn fullscreen(_: bool) void {}
 pub fn copy(text: []const u8) void {
+    if (options.testing) {
+        gpa.free(driver.copied);
+        driver.copied = gpa.dupe(u8, text) catch "";
+    }
     const board = msg(id, objc.class("NSPasteboard"), "generalPasteboard", .{});
     _ = msg(isize, board, "clearContents", .{});
     _ = msg(bool, board, "setString:forType:", .{ str(text), str("public.utf8-plain-text") });

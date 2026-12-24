@@ -35,6 +35,9 @@ pub const Press = enum { move, close, minimize, maximize };
 pub fn press(p: Press) void {
     if (on_wayland) wayland.press(p);
 }
+pub fn fullscreen(on: bool) void {
+    if (on_wayland) wayland.fullscreen(on);
+}
 pub fn show(px: []const u32, w: u32, h: u32) void {
     if (on_wayland) wayland.show(px, w, h) else x11.show(px, w, h);
 }

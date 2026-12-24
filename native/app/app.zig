@@ -6,6 +6,7 @@ const models = @import("model.zig");
 const kit = @import("kit.zig");
 const markdown = @import("markdown.zig");
 const views = @import("views.zig");
+const call = @import("call.zig");
 const chat = @import("chat.zig");
 const dialogs = @import("dialogs.zig");
 const pages = @import("settings.zig");
@@ -291,10 +292,15 @@ pub fn draw(u: *Ui) void {
     if (dialog != null and gate == .open and u.is("cancelOperation:")) closeDialog(u);
     if (settings != null and u.is("cancelOperation:")) pages.close(u);
 
+    call.settle();
+    if (call.full and u.is("cancelOperation:")) call.setFull(false);
+
     u.c.rect(.{ .x = 0, .y = 0, .w = u.w, .h = u.h }, kit.c.main);
-    views.rail(u, .{ .x = 0, .y = 0, .w = 76, .h = u.h });
-    views.sidebar(u, .{ .x = 76, .y = 0, .w = 256, .h = u.h });
-    views.main(u, .{ .x = 332, .y = 0, .w = u.w - 332, .h = u.h });
+    if (call.full) views.main(u, .{ .x = 0, .y = 0, .w = u.w, .h = u.h }) else {
+        views.rail(u, .{ .x = 0, .y = 0, .w = 76, .h = u.h });
+        views.sidebar(u, .{ .x = 76, .y = 0, .w = 256, .h = u.h });
+        views.main(u, .{ .x = 332, .y = 0, .w = u.w - 332, .h = u.h });
+    }
     if (popover != null) dialogs.drawPopover(u);
     if (dialog != null) dialogs.draw(u);
     if (notice.len > 0) dialogs.drawNotice(u);

@@ -533,7 +533,7 @@ pub const Ui = struct {
     fn isWord(b: u8) bool {
         return std.ascii.isAlphanumeric(b) or b == '_' or b >= 0x80;
     }
-    fn wordEdge(text: []const u8, from: usize, forward: bool) usize {
+    pub fn wordEdge(text: []const u8, from: usize, forward: bool) usize {
         var i = from;
         if (forward) {
             while (i < text.len and isWord(text[i])) i += 1;
@@ -624,6 +624,8 @@ pub const Ui = struct {
         }
         if (eq(u8, name, "copy:") or eq(u8, name, "cut:")) {
             const s = e.sel();
+            // Then something else may be selected.
+            if (s.end == s.start and name.len == "copy:".len) return false;
             if (s.end > s.start) u.copy(text[s.start..s.end]);
             if (eq(u8, name, "cut:") and s.end > s.start) u.insert("", null, false);
             return true;

@@ -10,6 +10,8 @@ pub fn Driver(comptime back: type) type {
         /// What a test would have heard.
         pub var played: std.ArrayList([]const u8) = .empty;
         pub var focused = true;
+        /// What was copied last.
+        pub var copied: []const u8 = "";
         /// The file a person would choose next.
         pub var pick: []const u8 = "";
         var file: []const u8 = "";
@@ -96,6 +98,21 @@ pub fn Driver(comptime back: type) type {
                 back.state.mx = std.fmt.parseFloat(f32, it.first()) catch 0;
                 back.state.my = std.fmt.parseFloat(f32, it.rest()) catch 0;
                 back.present();
+            } else if (eq(u8, cmd, "press")) {
+                // Presses the button where the mouse is, and keeps it down.
+                back.state.down = true;
+                back.state.pressed = true;
+                back.state.clicks = std.fmt.parseInt(usize, arg, 10) catch 1;
+                back.present();
+            } else if (eq(u8, cmd, "release")) {
+                back.state.down = false;
+                back.state.released = true;
+                back.present();
+            } else if (eq(u8, cmd, "where")) {
+                back.present();
+                return answer(findName(arg) orelse return answer(.{ .@"error" = "not on screen" }));
+            } else if (eq(u8, cmd, "copied")) {
+                return answer(.{ .text = copied });
             } else if (eq(u8, cmd, "focus")) {
                 focused = eq(u8, arg, "on");
             } else if (eq(u8, cmd, "sounds")) {

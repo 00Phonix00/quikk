@@ -34,4 +34,6 @@ pub const openLink = system.openLink;
 pub const pickPicture = system.pickPicture;
 pub const pickFile = system.pickFile;
 pub const saveFile = system.saveFile;
+/// Fills the screen where the system layer can, which is Wayland for now.
+pub const fullscreen = system.fullscreen;
 pub const setTheme = system.setTheme;

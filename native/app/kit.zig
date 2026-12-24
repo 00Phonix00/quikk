@@ -30,6 +30,11 @@ pub const Colors = struct {
     offline: Color,
     scrim: Color,
     shadow: Color,
+    code_word: Color,
+    code_text: Color,
+    code_number: Color,
+    code_call: Color,
+    code_key: Color,
 };
 pub const dark: Colors = .{
     .rail = hex(0x08080a),
@@ -48,6 +53,11 @@ pub const dark: Colors = .{
     .offline = hex(0x5d5d67),
     .scrim = .{ .r = 0, .g = 0, .b = 0, .a = 168 },
     .shadow = .{ .r = 0, .g = 0, .b = 0, .a = 153 },
+    .code_word = hex(0xff7ab2),
+    .code_text = hex(0x8fdc8a),
+    .code_number = hex(0xf5b86b),
+    .code_call = hex(0x7cb7ff),
+    .code_key = hex(0xc4a5ff),
 };
 pub const light: Colors = .{
     .rail = hex(0xe4e4e8),
@@ -66,6 +76,11 @@ pub const light: Colors = .{
     .offline = hex(0x8b8b95),
     .scrim = .{ .r = 0, .g = 0, .b = 0, .a = 102 },
     .shadow = .{ .r = 0, .g = 0, .b = 0, .a = 41 },
+    .code_word = hex(0xb80f57),
+    .code_text = hex(0x1f7a3d),
+    .code_number = hex(0x955600),
+    .code_call = hex(0x1c5fc4),
+    .code_key = hex(0x6d3fc0),
 };
 pub var c: Colors = dark;
 

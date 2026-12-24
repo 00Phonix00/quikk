@@ -59,6 +59,8 @@ var asked_h: u32 = 0;
 var scale: f32 = 1;
 var configured = false;
 var maximized = false;
+/// Over everything, without a title bar.
+var filling = false;
 var system_bar = false;
 var closed = false;
 var serial: u32 = 0;
@@ -222,12 +224,14 @@ fn event(object: u32, op: u16, a: *Args) void {
                 asked_w = a.int();
                 asked_h = a.int();
                 maximized = false;
+                filling = false;
                 const states = a.list();
                 var i: usize = 0;
                 while (i + 4 <= states.len) : (i += 4) {
                     const s = std.mem.readInt(u32, states[i..][0..4], .native);
                     // Filling the screen, or one side of it.
                     if (s == 1 or s == 2) maximized = true;
+                    if (s == 2) filling = true;
                 }
             },
             1 => closed = true,
@@ -391,7 +395,10 @@ fn tell() void {
 
 const bar_height = 36;
 pub fn bar() f32 {
-    return if (system_bar) 0 else bar_height;
+    return if (system_bar or filling) 0 else bar_height;
+}
+pub fn fullscreen(on: bool) void {
+    if (on) send(the.toplevel, 11, .{@as(u32, 0)}) else send(the.toplevel, 12, .{});
 }
 pub fn press(p: linux.Press) void {
     switch (p) {

@@ -13,6 +13,7 @@ pub fn bar() f32 {
 }
 pub const Press = enum { move, close, minimize, maximize };
 pub fn press(_: Press) void {}
+pub fn fullscreen(_: bool) void {}
 pub fn step(_: ?u32) bool {
     return false;
 }

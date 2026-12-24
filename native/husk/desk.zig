@@ -322,7 +322,7 @@ var copied: []const u8 = "";
 pub fn copy(text: []const u8) void {
     gpa.free(copied);
     copied = gpa.dupe(u8, text) catch "";
-    if (!options.testing) below.copy(copied);
+    if (options.testing) driver.copied = copied else below.copy(copied);
 }
 /// Opens a web link in the person's browser.
 pub fn openLink(link: []const u8) void {
@@ -368,6 +368,9 @@ pub fn pickPicture(comptime side: usize) error{Unreadable}!?[]const u32 {
     @memset(out, 0xff1b1b20);
     if (!below.readPicture(path, side, out)) return error.Unreadable;
     return out;
+}
+pub fn fullscreen(on: bool) void {
+    if (!options.testing) below.fullscreen(on);
 }
 /// Matches the title bar to the page.
 pub fn setTheme(is_light: bool, bar: ui.Color) void {

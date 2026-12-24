@@ -6,6 +6,7 @@ const kit = @import("kit.zig");
 const icons = @import("icons.zig");
 const models = @import("model.zig");
 const markdown = @import("markdown.zig");
+const syntax = @import("syntax.zig");
 const views = @import("views.zig");
 const dialogs = @import("dialogs.zig");
 const menu = @import("menu.zig");
@@ -39,6 +40,7 @@ pub var insertion: []const u8 = "";
 pub fn arrive() void {
     limit = 100;
     confirming = null;
+    picked = null;
     toEnd();
 }
 pub fn toEnd() void {
@@ -158,11 +160,13 @@ fn list(u: *Ui, r: Rect, title: []const u8, peer: ?models.Person) void {
         _ = u.label(kit.body, note, r.x + 20, y + 44.5, kit.line_height, r.w - 40, kit.c.muted);
     }
 
+    frags = .empty;
+    const range = ordered(all);
     // The buttons float over the message above, so they are drawn last but keep their
     // message lit.
     const held = if (tools) |t| if (t.rect.has(u.mx, u.my) and !app.covered()) t.id else null else null;
     var lit: ?struct { m: *Message, top: f32 } = null;
-    for (shown, tops) |m, top| {
+    for (shown, tops, all.len - shown.len..) |m, top, nth| {
         const y = start + top;
         const h = height(u, m, r.w);
         const is_editing = app.editing != null and same(app.editing.?, m.id);
@@ -192,15 +196,184 @@ fn list(u: *Ui, r: Rect, title: []const u8, peer: ?models.Person) void {
                 husk.redrawIn(30);
             } else flash = null;
         };
+        lines_of = .{ .id = m.id };
+        if (range) |g| if (nth >= g.first and nth <= g.last) {
+            lines_of.?.from = if (nth == g.first) g.from else 0;
+            lines_of.?.to = if (nth == g.last) g.to else std.math.maxInt(usize);
+        };
         _ = item(u, m, r.x, y, r.w, true, hover);
+        lines_of = null;
         if (visible and !is_editing and u.asked(u.over(box))) menu.open(u, .{ .message = m.id });
     }
     tools = null;
     if (app.here()) |s| if (s.outside) {
         lit = null;
     };
+    if (u.active == select_key) lit = null;
     if (lit) |l| if (app.editing == null or !same(app.editing.?, l.m.id)) toolbar(u, l.m, r.right() - 20, l.top - 16);
+    select(u, r, all);
     u.endScroll(key, r, content);
+}
+
+// ---------------------------------------------------------------- selecting
+
+/// A place in a message, counted in the text people see, without formatting marks.
+const Spot = struct { id: Hash, at: usize };
+/// What the mouse selected, from where it went down to where it is now.
+var picked: ?struct { from: Spot, to: Spot } = null;
+const select_key = id(.{"select"});
+/// Text on screen that can be selected, from top to bottom. Only for the picture being drawn.
+const Frag = struct { spot: Spot, text: []const u8, style: kit.Style, x: f32, y: f32, w: f32, h: f32 };
+var frags: std.ArrayList(Frag) = .empty;
+/// The message being drawn, and how much of it is selected.
+var lines_of: ?struct { id: Hash, from: usize = 0, to: usize = 0 } = null;
+
+fn indexOf(all: []*Message, who: Hash) ?usize {
+    for (all, 0..) |m, i| if (same(m.id, who)) return i;
+    return null;
+}
+/// What is selected, first to last. Nothing any more once one of its ends is deleted.
+fn ordered(all: []*Message) ?struct { first: usize, from: usize, last: usize, to: usize } {
+    const p = picked orelse return null;
+    const a = indexOf(all, p.from.id);
+    const b = indexOf(all, p.to.id);
+    if (a == null or b == null) {
+        picked = null;
+        return null;
+    }
+    if (a.? > b.? or (a.? == b.? and p.from.at > p.to.at)) return .{ .first = b.?, .from = p.to.at, .last = a.?, .to = p.from.at };
+    return .{ .first = a.?, .from = p.from.at, .last = b.?, .to = p.to.at };
+}
+/// The message can have become shorter since, so this never ends up inside a letter.
+fn within(s: []const u8, at: usize) usize {
+    var i = @min(at, s.len);
+    while (i > 0 and i < s.len and s[i] & 0xC0 == 0x80) i -= 1;
+    return i;
+}
+fn selected(all: []*Message) []const u8 {
+    const g = ordered(all) orelse return "";
+    var out: std.ArrayList(u8) = .empty;
+    for (all[g.first .. g.last + 1], g.first..) |m, i| {
+        const s = preview(m.text);
+        const from = if (i == g.first) within(s, g.from) else 0;
+        const to = if (i == g.last) within(s, g.to) else s.len;
+        if (i > g.first) out.append(app.arena(), '\n') catch {};
+        out.appendSlice(app.arena(), s[from..@max(from, to)]) catch {};
+    }
+    return out.items;
+}
+
+/// Notes a piece of a line for the mouse, and draws what shows that it is selected. The last
+/// piece `ends` its line.
+fn mark(u: *Ui, s: kit.Style, part: []const u8, x: f32, y: f32, h: f32, at: usize, ends: bool) void {
+    const m = lines_of orelse return;
+    frags.append(app.arena(), .{ .spot = .{ .id = m.id, .at = at }, .text = part, .style = s, .x = x, .y = y, .w = u.t.width(s, part), .h = h }) catch {};
+    if (m.to <= m.from or m.from > at + part.len or m.to <= at) return;
+    const from = within(part, m.from -| at);
+    const to = within(part, m.to - at);
+    const x0 = u.t.width(s, part[0..from]);
+    // A little more says that the end of the line is selected too.
+    const x1 = u.t.width(s, part[0..to]) + @as(f32, if (ends and m.to > at + part.len) 4 else 0);
+    u.c.rect(.{ .x = x + x0, .y = y, .w = x1 - x0, .h = h }, kit.c.accent.fade(0.45));
+}
+
+/// The place in the text that is closest to the mouse.
+fn spotAt(u: *Ui, x: f32, y: f32) ?Spot {
+    var best: ?Frag = null;
+    var least: [2]f32 = .{ 0, 0 };
+    for (frags.items) |f| {
+        const away: [2]f32 = .{ @max(0, f.y - y, y - f.y - f.h), @max(0, f.x - x, x - f.x - f.w) };
+        if (best != null and (away[0] > least[0] or (away[0] == least[0] and away[1] >= least[1]))) continue;
+        best = f;
+        least = away;
+    }
+    const f = best orelse return null;
+    var i: usize = 0;
+    var before: f32 = 0;
+    while (i < f.text.len) {
+        const n = @min(f.text.len, i + (std.unicode.utf8ByteSequenceLength(f.text[i]) catch 1));
+        const w = u.t.width(f.style, f.text[0..n]);
+        if (x - f.x < (before + w) / 2) break;
+        before = w;
+        i = n;
+    }
+    return .{ .id = f.spot.id, .at = f.spot.at + i };
+}
+
+/// Lets the mouse select text. Buttons and links on the page come first.
+fn select(u: *Ui, r: Rect, all: []*Message) void {
+    if (u.pressed) {
+        const extend = u.shift and picked != null;
+        if (u.over(r) and u.active == 0) if (spotAt(u, u.mx, u.my)) |s| {
+            u.active = select_key;
+            // Only one thing is selected at a time.
+            if (u.edits.get(u.focus)) |e| e.anchor = e.caret;
+            if (extend) picked.?.to = s else picked = .{ .from = s, .to = s };
+            if (u.clicks > 1) if (indexOf(all, s.id)) |i| {
+                const whole = preview(all[i].text);
+                const at = within(whole, s.at);
+                picked = .{
+                    .from = .{ .id = s.id, .at = if (u.clicks == 2) Ui.wordEdge(whole, at, false) else 0 },
+                    .to = .{ .id = s.id, .at = if (u.clicks == 2) Ui.wordEdge(whole, at, true) else whole.len },
+                };
+            };
+        };
+        if (u.active != select_key) picked = null;
+        u.again = true;
+    } else if (u.active == select_key and u.down and u.clicks < 2 and picked != null) {
+        // Past the edge, the list comes along.
+        const past = if (u.my < r.y) r.y - u.my else if (u.my > r.bottom()) r.bottom() - u.my else 0;
+        if (past != 0) {
+            from_end = @max(0, from_end + std.math.clamp(past * 0.4, -40, 40));
+            husk.redrawIn(16);
+        }
+        if (spotAt(u, u.mx, u.my)) |s| if (!std.meta.eql(s, picked.?.to)) {
+            picked.?.to = s;
+            u.again = true;
+        };
+    }
+    if (u.cursor == .arrow and (u.active == select_key or u.over(r))) for (frags.items) |f| {
+        if (u.active == select_key or (Rect{ .x = f.x, .y = f.y, .w = f.w, .h = f.h }).has(u.mx, u.my)) u.cursor = .text;
+    };
+    if (picked == null or app.covered() or !std.mem.eql(u8, u.command, "copy:")) return;
+    const s = selected(all);
+    if (s.len > 0 and u.is("copy:")) husk.copy(s);
+}
+
+fn codeColor(k: syntax.Kind) kit.Color {
+    return switch (k) {
+        .plain => kit.c.text,
+        .keyword => kit.c.code_word,
+        .constant, .number => kit.c.code_number,
+        .string => kit.c.code_text,
+        .comment => kit.c.muted,
+        .call => kit.c.code_call,
+        .key => kit.c.code_key,
+    };
+}
+/// Draws the lines of some code, each piece in its colour. `at` is where it begins in the message.
+fn code(u: *Ui, s: kit.Style, source: []const u8, lang: ?*const syntax.Lang, lines: []const husk.ui.Line, x: f32, y: f32, at: usize) void {
+    const high = 19.5;
+    for (lines, 0..) |l, i| mark(u, s, source[l.start..l.end], x, y + high * @as(f32, @floatFromInt(i)), high, at + l.start, true);
+    var scan: syntax.Scanner = .{ .lang = lang orelse {
+        for (lines, 0..) |l, i| _ = u.t.draw(&u.c, s, source[l.start..l.end], x, y + high * @as(f32, @floatFromInt(i)), high, kit.c.text);
+        return;
+    }, .s = source };
+    var row: usize = 0;
+    var from: usize = 0;
+    while (scan.next()) |t| {
+        const end = from + t.text.len;
+        // A comment can go on over many lines.
+        while (row < lines.len) {
+            const l = lines[row];
+            const a = @max(from, l.start);
+            const b = @min(end, l.end);
+            if (b > a) _ = u.t.draw(&u.c, s, source[a..b], x + u.t.width(s, source[l.start..a]), y + high * @as(f32, @floatFromInt(row)), high, codeColor(t.kind));
+            if (end <= l.end) break;
+            row += 1;
+        }
+        from = end;
+    }
 }
 
 const rule_height = 38.85;
@@ -663,8 +836,12 @@ pub fn preview(source: []const u8) []const u8 {
 fn rich(u: *Ui, source: []const u8, x: f32, top: f32, width: f32, drawing: bool) f32 {
     var y = top;
     const blocks = markdown.parse(app.arena(), source) catch return 0;
+    // Where each block begins in the text people see, counted the way `preview` joins them.
+    var at: usize = 0;
     for (blocks, 0..) |b, n| {
+        if (at > 0) at += 1;
         if (b.kind == .code) {
+            defer at += b.text.len;
             const mono: kit.Style = .{ .family = .mono, .size = 13 };
             const w = @min(640, width);
             var lines: std.ArrayList(husk.ui.Line) = .empty;
@@ -675,7 +852,7 @@ fn rich(u: *Ui, source: []const u8, x: f32, top: f32, width: f32, drawing: bool)
                 const box: Rect = .{ .x = x, .y = y + 6, .w = w, .h = h };
                 u.c.round(box, 10, kit.c.side);
                 u.c.border(box, @splat(10), 1, kit.c.line);
-                for (lines.items, 0..) |l, i| _ = u.label(mono, b.text[l.start..l.end], x + 15, box.y + 11 + 19.5 * @as(f32, @floatFromInt(i)), 19.5, 1e5, kit.c.text);
+                code(u, mono, b.text, b.lang, lines.items, x + 15, box.y + 11, at);
             }
             y += h + 12;
             continue;
@@ -683,6 +860,11 @@ fn rich(u: *Ui, source: []const u8, x: f32, top: f32, width: f32, drawing: bool)
         const quote = b.kind == .quote;
         const left: f32 = if (quote) 15 else 0;
         const runs = resolve(b.runs);
+        const begins = app.arena().alloc(usize, runs.len) catch return y - top;
+        for (runs, begins) |run, *begin| {
+            begin.* = at;
+            at += run.text.len;
+        }
         const pieces, const lines = flow(u, runs, width - left);
         const h = kit.line_height * @as(f32, @floatFromInt(lines));
         if (quote) y += 2;
@@ -707,6 +889,7 @@ fn rich(u: *Ui, source: []const u8, x: f32, top: f32, width: f32, drawing: bool)
                     },
                     .text => {},
                 }
+                mark(u, styleOf(r), p.text, px + padding(r), py, kit.line_height, begins[p.run] + (p.text.ptr - r.text.ptr), i + 1 == pieces.len or pieces[i + 1].line != p.line);
                 const w = u.t.draw(&u.c, styleOf(r), p.text, px + padding(r), py, kit.line_height, color);
                 if (r.kind != .mention and r.strike) u.c.rect(.{ .x = px, .y = py + 11.5, .w = w, .h = 1 }, color);
             }
