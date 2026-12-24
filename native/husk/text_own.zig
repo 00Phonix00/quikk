@@ -15,7 +15,7 @@ const Picture = texts.Picture;
 const linux = builtin.os.tag == .linux;
 
 const own = [_][]const u8{
-    @embedFile("fonts/hanken-grotesk-latin.ttf"),     @embedFile("fonts/hanken-grotesk-latin-ext.ttf"),
+    @embedFile("fonts/hanken-grotesk-latin.ttf"),      @embedFile("fonts/hanken-grotesk-latin-ext.ttf"),
     @embedFile("fonts/bricolage-grotesque-latin.ttf"), @embedFile("fonts/bricolage-grotesque-latin-ext.ttf"),
 };
 

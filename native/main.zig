@@ -1,5 +1,5 @@
 //! Quikk for the desktop: a window drawn in Zig on one side, a peer-to-peer node on the other.
-//! With `--headless` it is only a relay, which is also all there is outside macOS for now.
+//! With `--headless` it is only a relay.
 const std = @import("std");
 const core = @import("core");
 const headless = @import("headless.zig");
@@ -9,21 +9,27 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     const args = (try init.args.toSlice(arena.allocator()))[1..];
     if (headless.wanted(args)) return headless.run(args);
-    if (comptime @import("builtin").os.tag == .macos) return window();
-    const text = "Quikk has a window only on macOS for now. To run a relay: quikk --headless\n";
-    _ = std.c.write(2, text, text.len);
-    std.process.exit(2);
+    return window();
 }
 
-fn env(name: [*:0]const u8) ?[]const u8 {
-    return std.mem.span(std.c.getenv(name) orelse return null);
+/// Where this system wants programs to keep their things.
+fn folder() ![]const u8 {
+    const env = core.sys.env;
+    if (env("QUIKK_DATA")) |d| return d;
+    switch (@import("builtin").os.tag) {
+        .windows => return std.fmt.allocPrint(gpa, "{s}\\Quikk", .{env("LOCALAPPDATA") orelse return error.NoHome}),
+        .macos => return std.fmt.allocPrint(gpa, "{s}/Library/Application Support/Quikk", .{env("HOME") orelse return error.NoHome}),
+        else => {
+            if (env("XDG_DATA_HOME")) |d| if (d.len > 0 and d[0] == '/') return std.fmt.allocPrint(gpa, "{s}/quikk", .{d});
+            return std.fmt.allocPrint(gpa, "{s}/.local/share/quikk", .{env("HOME") orelse return error.NoHome});
+        },
+    }
 }
 
 fn window() !void {
     const husk = @import("husk");
     const app = @import("app/app.zig");
-    const data = env("QUIKK_DATA") orelse
-        try std.fmt.allocPrint(gpa, "{s}/Library/Application Support/Quikk", .{env("HOME") orelse return error.NoHome});
+    const data = try folder();
     const node = core.node.Node.start(.{ .dir = data, .emit = app.news, .hear = app.hear, .see = @import("app/share.zig").see }) catch |e| {
         std.log.err("could not start: {t}", .{e});
         std.process.exit(1);

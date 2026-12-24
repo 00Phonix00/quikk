@@ -29,19 +29,6 @@ pub fn build(b: *std.Build) void {
     const node_step = b.step("node", "Build the node without a window");
     node_step.dependOn(&b.addInstallArtifact(node, .{}).step);
 
-    if (target.result.os.tag != .macos) {
-        // There is no window outside macOS yet, only `quikk --headless`.
-        const quikk = b.addExecutable(.{ .name = "quikk", .root_module = b.createModule(.{
-            .root_source_file = b.path("native/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-            .imports = &.{.{ .name = "core", .module = core }},
-        }) });
-        b.installArtifact(quikk);
-        return;
-    }
-
     const husk = b.createModule(.{
         .root_source_file = b.path("native/husk/husk.zig"),
         .target = target,
@@ -49,8 +36,9 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "options", .module = options_module }, .{ .name = "core", .module = core } },
     });
-    for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo" }) |f| husk.linkFramework(f, .{});
-    husk.linkSystemLibrary("objc", .{});
+    const mac = target.result.os.tag == .macos;
+    if (mac) for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo" }) |f| husk.linkFramework(f, .{});
+    if (mac) husk.linkSystemLibrary("objc", .{});
 
     const app = b.addExecutable(.{ .name = "Quikk", .root_module = b.createModule(.{
         .root_source_file = b.path("native/main.zig"),
@@ -59,6 +47,15 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "husk", .module = husk } },
     }) });
+    if (!mac) {
+        app.name = if (testing) "quikk-test" else "quikk";
+        app.out_filename = b.fmt("{s}{s}", .{ app.name, target.result.exeFileExt() });
+        // No black window with text beside ours.
+        if (target.result.os.tag == .windows and !testing) app.subsystem = .windows;
+        b.installArtifact(app);
+        addTests(b, target, optimize, core, options_module);
+        return;
+    }
     const bundle = if (testing) "QuikkTest.app/Contents" else "Quikk.app/Contents";
     const install = b.getInstallStep();
     const parts = [_]*std.Build.Step{
@@ -79,7 +76,11 @@ pub fn build(b: *std.Build) void {
     open.step.dependOn(install);
     b.step("run", "Build the app and open it").dependOn(&open.step);
 
-    // One program per part, so they build and run side by side.
+    addTests(b, target, optimize, core, options_module);
+}
+
+/// One program per part, so they build and run side by side.
+fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, options_module: *std.Build.Module) void {
     const test_step = b.step("test", "Run the unit tests");
     for ([_][]const u8{ "ring", "chain", "noise", "net", "node", "relay", "mail", "codec", "voice" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
@@ -108,7 +109,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{.{ .name = "core", .module = core }},
         }) });
-        if (std.mem.eql(u8, name, "sound")) t.root_module.linkFramework("AudioToolbox", .{});
+        if (std.mem.eql(u8, name, "sound") and target.result.os.tag == .macos) t.root_module.linkFramework("AudioToolbox", .{});
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 }

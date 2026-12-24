@@ -574,7 +574,11 @@ pub fn voiceNote() []const u8 {
     return switch (sound.trouble.load(.monotonic)) {
         .none => "",
         .no_device => "Quikk can't use your microphone and speakers.",
-        .no_microphone => "Quikk hears nothing. Allow the microphone in System Settings, under Privacy & Security.",
+        .no_microphone => switch (@import("builtin").os.tag) {
+            .macos => "Quikk hears nothing. Allow the microphone in System Settings, under Privacy & Security.",
+            .windows => "Quikk hears nothing. Allow the microphone in Settings, under Privacy & security.",
+            else => "Quikk hears nothing. Check the microphone in your sound settings.",
+        },
     };
 }
 pub fn inVoice(p: Place) []models.Person {

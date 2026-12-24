@@ -59,6 +59,8 @@ var tried = false;
 var open: std.StringHashMapUnmanaged(*Ref) = .empty;
 
 fn load() ?*const Library {
+    // Windows reads its fonts without help.
+    if (comptime @import("builtin").os.tag == .windows) return null;
     if (!tried) {
         tried = true;
         library = begin() catch null;
@@ -70,14 +72,14 @@ fn begin() !Library {
     const g = std.c.dlopen("libfontconfig.so.1", .{ .NOW = true }) orelse return error.Missing;
     var l: Library = undefined;
     inline for (.{
-        .{ "New", f, "FT_New_Face" },                     .{ "Index", f, "FT_Get_Char_Index" },
-        .{ "Load", f, "FT_Load_Glyph" },                  .{ "SetSize", f, "FT_Set_Char_Size" },
-        .{ "Select", f, "FT_Select_Size" },               .{ "pattern", g, "FcPatternCreate" },
-        .{ "chars", g, "FcCharSetCreate" },               .{ "addChar", g, "FcCharSetAddChar" },
-        .{ "addChars", g, "FcPatternAddCharSet" },        .{ "addString", g, "FcPatternAddString" },
-        .{ "substitute", g, "FcConfigSubstitute" },       .{ "defaults", g, "FcDefaultSubstitute" },
-        .{ "match", g, "FcFontMatch" },                   .{ "string", g, "FcPatternGetString" },
-        .{ "integer", g, "FcPatternGetInteger" },         .{ "freePattern", g, "FcPatternDestroy" },
+        .{ "New", f, "FT_New_Face" },               .{ "Index", f, "FT_Get_Char_Index" },
+        .{ "Load", f, "FT_Load_Glyph" },            .{ "SetSize", f, "FT_Set_Char_Size" },
+        .{ "Select", f, "FT_Select_Size" },         .{ "pattern", g, "FcPatternCreate" },
+        .{ "chars", g, "FcCharSetCreate" },         .{ "addChar", g, "FcCharSetAddChar" },
+        .{ "addChars", g, "FcPatternAddCharSet" },  .{ "addString", g, "FcPatternAddString" },
+        .{ "substitute", g, "FcConfigSubstitute" }, .{ "defaults", g, "FcDefaultSubstitute" },
+        .{ "match", g, "FcFontMatch" },             .{ "string", g, "FcPatternGetString" },
+        .{ "integer", g, "FcPatternGetInteger" },   .{ "freePattern", g, "FcPatternDestroy" },
         .{ "freeChars", g, "FcCharSetDestroy" },
     }) |x| @field(l, x[0]) = @ptrCast(@alignCast(std.c.dlsym(x[1], x[2]) orelse return error.Missing));
     const init: *const fn (*?*anyopaque) callconv(.c) c_int = @ptrCast(@alignCast(std.c.dlsym(f, "FT_Init_FreeType") orelse return error.Missing));

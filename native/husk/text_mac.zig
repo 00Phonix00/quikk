@@ -76,7 +76,7 @@ pub const Engine = struct {
                 .mono => CTFontCreateUIFontForLanguage(1, s.size, null),
                 else => blk: {
                     const axis = msg(id, objc.class("NSNumber"), "numberWithUnsignedInt:", .{@as(c_uint, 0x77676874)}); // wght
-                    const pair = t.descriptors[@intFromEnum(s.family)];
+                    const pair = t.descriptors[@backingInt(s.family)];
                     const wide = CTFontDescriptorCreateCopyWithVariation(pair[1], axis, @floatFromInt(s.weight));
                     defer CFRelease(wide);
                     const list = msg(id, objc.class("NSArray"), "arrayWithObject:", .{wide});
@@ -170,7 +170,6 @@ pub const Engine = struct {
         gpa.free(bytes);
         return out;
     }
-
 };
 
 /// The next place a caret may stand after byte `i`, or before it. Never inside an emoji.

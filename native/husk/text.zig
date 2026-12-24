@@ -53,7 +53,7 @@ pub const Text = struct {
     /// Shapes one line. The result stays valid until the end of the next frame.
     pub fn shape(t: *Text, s: Style, text: []const u8) Shaped {
         var buf: [512]u8 = undefined;
-        const head = std.mem.asBytes(&[_]u32{ @intFromEnum(s.family), s.weight, @bitCast(s.size) });
+        const head = std.mem.asBytes(&[_]u32{ @backingInt(s.family), s.weight, @bitCast(s.size) });
         var heap: ?[]u8 = null;
         defer if (heap) |h| gpa.free(h);
         const key = if (head.len + text.len <= buf.len) buf[0 .. head.len + text.len] else blk: {
@@ -135,7 +135,7 @@ pub const Text = struct {
 };
 
 pub fn keyOf(s: Style) u64 {
-    return @as(u64, @intFromEnum(s.family)) << 48 | @as(u64, s.weight) << 32 | @as(u32, @bitCast(s.size));
+    return @as(u64, @backingInt(s.family)) << 48 | @as(u64, s.weight) << 32 | @as(u32, @bitCast(s.size));
 }
 
 pub fn utf16(text: []const u8) usize {

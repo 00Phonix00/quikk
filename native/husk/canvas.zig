@@ -188,8 +188,7 @@ pub const Canvas = struct {
             const straight = y >= b.y0 + edge and y < b.y1 - edge;
             for (c.row(y, k.x0, k.x1), 0..) |*p, i| {
                 const x = k.x0 + @as(i32, @intCast(i));
-                if (straight or (x >= b.x0 + edge and x < b.x1 - edge)) blend(p, color, 255) else
-                    blend(p, color, @intFromFloat(inside(b, rad, x, y) * 255));
+                if (straight or (x >= b.x0 + edge and x < b.x1 - edge)) blend(p, color, 255) else blend(p, color, @intFromFloat(inside(b, rad, x, y) * 255));
             }
         }
     }
