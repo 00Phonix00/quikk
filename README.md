@@ -78,11 +78,11 @@ spreads from app to app and through relays, so it does not have to keep asking.
 A version is only installed if `release.txt` lists it, signed with a key that is not on GitHub. So
 nobody who gets into the GitHub account, or runs a relay, can hand out a version of their own.
 
-To make a release, set the version in `build.zig.zon` and push a tag such as `v0.2.0`. When GitHub has
+To make a release, set the version in `build.zig.zon` and push a tag such as `v0.3.0`. When GitHub has
 built it, sign it on the computer with the key, then commit and push `release.txt`:
 
 ```bash
-node tools/release.ts sign v0.2.0
+node tools/release.ts sign v0.3.0
 ```
 
 ## Relays
