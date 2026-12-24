@@ -164,6 +164,16 @@ pub const Face = struct {
         return @as(f32, @floatFromInt(f.ref.slot.metrics.advance)) / 64 / size;
     }
 
+    /// Whether anything can be seen of a glyph.
+    pub fn draws(f: *const Face, g: u16) bool {
+        const p = f.paint(g, 24) orelse return false;
+        defer gpa.free(p.cover);
+        defer gpa.free(p.pixels);
+        for (p.cover) |v| if (v > 40) return true;
+        for (p.pixels) |v| if (v >> 24 > 40) return true;
+        return false;
+    }
+
     pub fn paint(f: *const Face, g: u16, size: f32) ?texts.Picture {
         const l = load() orelse return null;
         var shrink: f32 = 1;

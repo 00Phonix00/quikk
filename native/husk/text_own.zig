@@ -8,6 +8,7 @@ const texts = @import("text.zig");
 const paths = @import("path.zig");
 const truetype = @import("truetype.zig");
 const free = @import("freetype.zig");
+const drawn = @import("emoji.zig");
 const gpa = std.heap.c_allocator;
 const Style = texts.Style;
 const Glyph = texts.Glyph;
@@ -32,7 +33,7 @@ const listed: Listed = switch (builtin.os.tag) {
     else => .{ .mono = &.{}, .emoji = &.{}, .rest = &.{} },
 };
 
-const Source = union(enum) { own: truetype.Font, free: free.Face };
+const Source = union(enum) { own: truetype.Font, free: free.Face, drawn };
 const Face = struct { source: u16, size: f32, place: f32 };
 
 pub const Engine = struct {
@@ -43,10 +44,16 @@ pub const Engine = struct {
     /// Where characters were found that ours do not have.
     found: std.AutoHashMapUnmanaged(u32, ?u16) = .empty,
     mono: ?u16 = null,
+    /// Where our own emoji are. Linux systems often have none that FreeType can draw.
+    emoji: ?u16 = null,
 
     pub fn init() !Engine {
         var e: Engine = .{};
         for (own) |bytes| try e.sources.append(gpa, .{ .own = try .open(bytes, 0) });
+        if (linux) {
+            e.emoji = @intCast(e.sources.items.len);
+            try e.sources.append(gpa, .drawn);
+        }
         if (linux) e.mono = e.fromSystem("monospace", 'a') else for (listed.mono) |n| if (e.mono == null) {
             e.mono = e.named(n);
         };
@@ -65,6 +72,7 @@ pub const Engine = struct {
         return switch (e.sources.items[e.base(s)]) {
             .own => |*f| .{ .ascent = f.ascent * s.size, .descent = f.descent * s.size },
             .free => |*f| .{ .ascent = f.ascent * s.size, .descent = f.descent * s.size },
+            .drawn => unreachable,
         };
     }
 
@@ -96,6 +104,7 @@ pub const Engine = struct {
         return switch (e.sources.items[source]) {
             .own => |*f| f.glyph(char),
             .free => |*f| f.glyph(char),
+            .drawn => drawn.find(char),
         };
     }
 
@@ -123,8 +132,15 @@ pub const Engine = struct {
     }
     fn search(e: *Engine, char: u21, emoji: bool) ?u16 {
         if (linux) {
-            if (emoji) if (e.fromSystem("emoji", char)) |x| return x;
-            return e.fromSystem("sans-serif", char);
+            if (!emoji) return e.fromSystem("sans-serif", char);
+            if (drawn.find(char) != 0) return e.emoji;
+            // Some fonts say they have an emoji, but in a way that comes out empty.
+            for ([_][:0]const u8{ "emoji", "Noto Emoji", "Symbola", "sans-serif" }) |family| {
+                const x = e.fromSystem(family, char) orelse continue;
+                const f = &e.sources.items[x].free;
+                if (f.draws(f.glyph(char))) return x;
+            }
+            return null;
         }
         const lists: [2][]const []const u8 = if (emoji) .{ listed.emoji, listed.rest } else .{ listed.rest, listed.emoji };
         for (lists) |list| for (list) |n| if (e.named(n)) |x| if (e.glyphIn(x, char) != 0) return x;
@@ -134,7 +150,7 @@ pub const Engine = struct {
     fn face(e: *Engine, source: u16, s: Style) u32 {
         const at = switch (e.sources.items[source]) {
             .own => |*f| f.place(@floatFromInt(s.weight)),
-            .free => 0,
+            .free, .drawn => 0,
         };
         for (e.faces.items, 0..) |f, i| if (f.source == source and f.size == s.size and f.place == at) return @intCast(i);
         e.faces.append(gpa, .{ .source = source, .size = s.size, .place = at }) catch unreachable;
@@ -174,6 +190,10 @@ pub const Engine = struct {
                     out.append(gpa, .{ .font = f, .glyph = hit.glyph, .x = x, .y = 0 }) catch unreachable;
                     x += font.advance(hit.glyph) * size;
                 },
+                .drawn => {
+                    out.append(gpa, .{ .font = f, .glyph = hit.glyph, .x = x, .y = 0 }) catch unreachable;
+                    x += drawn.advance * size;
+                },
             }
             last = hit;
         }
@@ -189,6 +209,10 @@ pub const Engine = struct {
         const font = switch (e.sources.items[f.source]) {
             .own => |*x| x,
             .free => |*x| return x.paint(glyph, s) orelse none,
+            .drawn => {
+                const d = drawn.paint(glyph, s, @as(f32, @floatFromInt(part)) / 4) orelse return none;
+                return .{ .x = d.x, .y = d.y, .w = d.side, .h = d.side, .pixels = d.pixels };
+            },
         };
         const shift = @as(f32, @floatFromInt(part)) / 4;
         const lean: f32 = if (italic) 0.2 else 0;
