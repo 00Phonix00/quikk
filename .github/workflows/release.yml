@@ -2,6 +2,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+    # Builds everything, but publishes nothing.
+    branches: [try-release]
 permissions:
   contents: read
 defaults:
@@ -9,6 +11,7 @@ defaults:
     shell: bash
 jobs:
   test:
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/test.yml
   build:
     strategy:
@@ -31,18 +34,20 @@ jobs:
           git fetch -q origin "$GITHUB_REF"
           git checkout -q "$GITHUB_SHA"
           version=$(sed -n 's/.*\.version = "\(.*\)".*/\1/p' build.zig.zon)
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but build.zig.zon says $version."; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          [ "$GITHUB_REF_TYPE" = branch ] || [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but build.zig.zon says $version."; exit 1; }
       - uses: ./.github/actions/zig
       - name: Build
         run: .github/run.sh <<< "tools/package.sh $ARCH"
       - name: Try it
-        run: .github/run.sh <<< "tools/try.sh $ARCH $GITHUB_REF_NAME"
+        run: .github/run.sh <<< "tools/try.sh $ARCH $VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.os }}
           path: release/*
           if-no-files-found: error
   publish:
+    if: github.ref_type == 'tag'
     needs: [test, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10

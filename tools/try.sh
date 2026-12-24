@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Starts what tools/package.sh made, to see that it runs at all. Usage: tools/try.sh <arch> v0.1.0
+# Starts what tools/package.sh made, to see that it runs at all. Usage: tools/try.sh <arch> 0.1.0
 set -euo pipefail
 cd "$(dirname "$0")/../release"
-arch=$1 want="quikk ${2#v}"
+arch=$1 want="quikk $2"
 export QUIKK_NO_SEEDS=1
 says() { [ "$("$@" --version | tr -d '\r')" = "$want" ] || { echo "$* does not say $want"; exit 1; }; }
 # Still there after a few seconds, with files of its own.
