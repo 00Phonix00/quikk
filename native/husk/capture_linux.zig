@@ -1,5 +1,8 @@
 //! Pictures of the screen on Linux. The desktop itself asks the person what to show, through
 //! its portal, and the pictures arrive through PipeWire. Without a portal, X11 is asked.
+//!
+//! Some desktops, such as niri, only have pictures in memory of the graphics card. Those are read
+//! too, as long as the card can lay them out line by line, which is called linear.
 const std = @import("std");
 const sys = @import("core").sys;
 const capture = @import("capture.zig");
@@ -301,6 +304,7 @@ const Pipewire = struct {
 };
 
 /// Writes the descriptions PipeWire uses for what somebody can give or take.
+const modifier = 0x20002;
 const Pod = struct {
     b: [512]u8 align(8) = @splat(0),
     n: usize = 0,
@@ -322,6 +326,12 @@ const Pod = struct {
         for (values) |v| p.int(v);
         p.n = std.mem.alignForward(usize, p.n, 8);
     }
+    /// A long number that both sides have to know about.
+    fn must(p: *Pod, key: u32, value: u64) void {
+        for ([_]u32{ key, 1 << 3, 8, 5 }) |v| p.int(v);
+        std.mem.writeInt(u64, p.b[p.n..][0..8], value, .native);
+        p.n += 8;
+    }
     fn end(p: *Pod) void {
         std.mem.writeInt(u32, p.b[0..4], @intCast(p.n - 8), .native);
     }
@@ -335,6 +345,8 @@ var hook: [8]usize = @splat(0);
 var width: u32 = 0;
 var height: u32 = 0;
 var swapped = false;
+/// Pictures that could not be read, one after another.
+var unread: u32 = 0;
 var last: i64 = 0;
 var small: []u32 = &.{};
 const events: Events = .{ .state = changed, .param = described, .process = arrived };
@@ -349,20 +361,30 @@ fn watch(l: *const Pipewire, fd: c_int, node: u32) !void {
     stream = l.pw_stream_new(core, "Quikk", l.pw_properties_new_string("media.type=Video media.category=Capture media.role=Screen")) orelse return error.NoPortal;
     hook = @splat(0);
     width = 0;
+    unread = 0;
     l.pw_stream_add_listener(stream.?, &hook, &events, null);
+    // The first is the favourite, because ordinary memory is the fastest to read.
+    const ordinary = wanted(false);
+    const graphics = wanted(true);
+    const params = [_]*const anyopaque{ &ordinary.b, &graphics.b };
+    // Find it by itself, and give us memory we can read.
+    if (l.pw_stream_connect(stream.?, 0, node, 1 | 4, &params, params.len) < 0) return error.NoPortal;
+    if (l.pw_thread_loop_start(loop.?) < 0) return error.NoPortal;
+}
+/// The pictures we can use, in ordinary memory or in that of the graphics card.
+fn wanted(graphics: bool) Pod {
     var p: Pod = .{};
     p.begin(0x40003, 3);
     p.prop(1, null, 3, 1, &.{2});
     p.prop(2, null, 3, 1, &.{1});
     // Blue first, as we want it, or red first. The first of the list is the favourite.
     p.prop(0x20001, 3, 3, 1, &.{ 8, 8, 12, 7, 11 });
+    // Line by line. Every card has layouts of its own as well, which only it can read.
+    if (graphics) p.must(modifier, 0);
     p.prop(0x20003, 1, 10, 2, &.{ 1920, 1080, 1, 1, 16384, 16384 });
     p.prop(0x20004, 1, 11, 2, &.{ 20, 1, 0, 1, 60, 1 });
     p.end();
-    const params = [_]*const anyopaque{&p.b};
-    // Find it by itself, and give us memory we can read.
-    if (l.pw_stream_connect(stream.?, 0, node, 1 | 4, &params, 1) < 0) return error.NoPortal;
-    if (l.pw_thread_loop_start(loop.?) < 0) return error.NoPortal;
+    return p;
 }
 fn unwatch(l: *const Pipewire) void {
     if (loop) |x| l.pw_thread_loop_stop(x);
@@ -387,6 +409,7 @@ fn described(_: ?*anyopaque, id: u32, param: ?[*]align(8) const u8) callconv(.c)
         }
     }.int;
     const end = int(d, 0) + 8;
+    var graphics = false;
     var at: usize = 16;
     while (at + 16 <= end) {
         const key = int(d, at);
@@ -394,6 +417,7 @@ fn described(_: ?*anyopaque, id: u32, param: ?[*]align(8) const u8) callconv(.c)
         // A choice of one has its value behind a longer head.
         const v = at + 16 + @as(usize, if (int(d, at + 12) == 19) 16 else 0);
         if (v + 4 > end) break;
+        if (key == modifier) graphics = true;
         if (key == 0x20001) swapped = int(d, v) == 7 or int(d, v) == 11;
         if (key == 0x20003 and v + 8 <= end) {
             width = int(d, v);
@@ -403,8 +427,7 @@ fn described(_: ?*anyopaque, id: u32, param: ?[*]align(8) const u8) callconv(.c)
     }
     var p: Pod = .{};
     p.begin(0x40004, 5);
-    // Ordinary memory, not that of the graphics card.
-    p.prop(6, 4, 4, 1, &.{1 << 1 | 1 << 2});
+    p.prop(6, 4, 4, 1, &.{if (graphics) 1 << in_graphics else 1 << 1 | 1 << 2});
     p.end();
     const params = [_]*const anyopaque{&p.b};
     _ = lib.pw_stream_update_params(stream.?, &params, 1);
@@ -420,17 +443,61 @@ fn arrived(_: ?*anyopaque) callconv(.c) void {
     defer _ = lib.pw_stream_queue_buffer(s, got);
     if (got.buffer.count == 0 or width == 0 or height == 0) return;
     const d = got.buffer.list[0];
-    const px = d.data orelse return;
-    const stride: usize = @intCast(@max(0, d.chunk.stride));
-    // Some only say that the mouse moved.
-    if (d.chunk.size == 0 or stride < width * 4 or @as(usize, d.chunk.offset) + stride * height > d.size) return;
     const now = sys.now();
     if (now - last < 45) return;
+    const stride: usize = @intCast(@max(0, d.chunk.stride));
+    if (stride < width * 4 or stride % 4 != 0) return;
+    const end = @as(usize, d.chunk.offset) + stride * height;
+    if (d.kind == in_graphics) {
+        // These never say how much is in them, but may say that it is nothing of use.
+        if (d.chunk.flags & 1 != 0) return;
+        const seen = Seen.open(@intCast(d.fd), end) catch {
+            unread += 1;
+            if (unread == 30) sink.ended(.failed);
+            return;
+        };
+        defer seen.close();
+        unread = 0;
+        return use(seen.bytes.ptr + d.chunk.offset, stride, now);
+    }
+    const px = d.data orelse return;
+    // Some only say that the mouse moved.
+    if (d.chunk.size == 0 or end > d.size) return;
+    use(px + d.chunk.offset, stride, now);
+}
+fn use(from: [*]const u8, stride: usize, now: i64) void {
+    if (@intFromPtr(from) % 4 != 0) return;
     last = now;
-    const from = px + d.chunk.offset;
-    if (@intFromPtr(from) % 4 != 0 or stride % 4 != 0) return;
     shrink(@ptrCast(@alignCast(from)), stride / 4, width, height, swapped);
 }
+
+const in_graphics = 3;
+/// Memory of the graphics card, while we look at it.
+const Seen = struct {
+    bytes: []align(std.heap.page_size_min) const u8,
+    fd: c_int,
+
+    fn open(fd: c_int, len: usize) !Seen {
+        const p = c.mmap(null, len, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
+        if (p == c.MAP_FAILED) return error.Unreadable;
+        const s: Seen = .{ .bytes = @as([*]align(std.heap.page_size_min) const u8, @ptrCast(@alignCast(p)))[0..len], .fd = fd };
+        // Waits until the card is done drawing.
+        s.tell(0);
+        return s;
+    }
+    fn close(s: Seen) void {
+        s.tell(4);
+        _ = c.munmap(@ptrCast(@alignCast(@constCast(s.bytes.ptr))), s.bytes.len);
+    }
+    /// DMA_BUF_IOCTL_SYNC, for reading.
+    fn tell(s: Seen, what: u64) void {
+        const flags: u64 = 1 | what;
+        while (c.ioctl(s.fd, @bitCast(@as(u32, 0x40086200)), &flags) < 0) switch (c.errno(-1)) {
+            .INTR, .AGAIN => {},
+            else => return,
+        };
+    }
+};
 
 /// Makes it fit, and puts the colours in our order.
 fn shrink(px: [*]const u32, stride: usize, w: u32, h: u32, swap: bool) void {
