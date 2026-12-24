@@ -7,6 +7,7 @@ const kit = @import("kit.zig");
 const icons = @import("icons.zig");
 const models = @import("model.zig");
 const dialogs = @import("dialogs.zig");
+const audio = @import("sound.zig").audio;
 const Ui = kit.Ui;
 const Rect = kit.Rect;
 const Buffer = kit.Buffer;
@@ -32,6 +33,10 @@ const sections = [_]struct { Section, []const u8, []const u8 }{
 };
 
 var fresh = false;
+/// What there is to speak into and to hear with, as of when the page was opened.
+var inputs: []const audio.Device = &.{};
+var outputs: []const audio.Device = &.{};
+var kept: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
 var name: Buffer = .empty;
 var bio: Buffer = .empty;
 var address: Buffer = .empty;
@@ -60,6 +65,10 @@ fn turn(s: Section) void {
     saved_at = -9999;
     fresh = true;
     showing = false;
+    if (s != .sounds) return;
+    _ = kept.reset(.free_all);
+    inputs = audio.devices(kept.allocator(), true);
+    outputs = audio.devices(kept.allocator(), false);
 }
 
 /// Whether the recovery words are in plain sight.
@@ -278,6 +287,50 @@ fn sounds(u: *Ui, p: *Page) void {
     }
     p.y += kit.line_height + 8;
     say(u, p, "For new messages, and when somebody joins, leaves or shows their screen in your voice channel. Messages stay silent while you are busy.", kit.c.muted);
+    p.y += 28;
+
+    heading(u, p, "Notifications");
+    x = p.x;
+    inline for (.{ .{ "None", .off }, .{ "Name only", .names }, .{ "Name and message", .all } }) |s| {
+        var hit = false;
+        x += kit.radio(u, id(.{ "notices", s[0] }), s[0], x, p.y, app.sounds.notices == s[1], &hit) + 22;
+        if (hit) app.setNotices(s[1]);
+    }
+    p.y += kit.line_height + 8;
+    say(u, p, "Your system shows them while Quikk is not in front, and may keep them in a list.", kit.c.muted);
+    p.y += 28;
+
+    choices(u, p, "Microphone", inputs, true);
+    choices(u, p, "Speakers", outputs, false);
+
+    heading(u, p, "Talk");
+    if (line(u, p, "talk", "Whenever you speak", app.talkKey() == null)) app.chooseTalk(null);
+    for (std.enums.values(husk.held.Key)) |k| {
+        if (line(u, p, @tagName(k), print("While you hold {s}", .{k.label()}), app.talkKey() == k)) app.chooseTalk(k);
+    }
+    p.y += 4;
+    if (husk.held.onlyHere()) say(u, p, "Your desktop only tells Quikk about keys while its window is in front, so a key does not work from inside a game.", kit.c.muted);
+}
+
+/// One choice on a line of its own.
+fn line(u: *Ui, p: *Page, key: []const u8, label: []const u8, on: bool) bool {
+    var hit = false;
+    _ = kit.radio(u, id(.{ "line", key }), label, p.x, p.y, on, &hit);
+    p.y += kit.line_height + 6;
+    return hit;
+}
+fn choices(u: *Ui, p: *Page, title: []const u8, all: []const audio.Device, input: bool) void {
+    heading(u, p, title);
+    const now = if (input) audio.microphone else audio.speakers;
+    if (line(u, p, print("{s} default", .{title}), "Same as the system", now.len == 0)) app.useDevice(input, "");
+    var there = now.len == 0;
+    for (all) |d| {
+        const on = std.mem.eql(u8, d.key, now);
+        there = there or on;
+        if (line(u, p, print("{s} {s}", .{ title, d.key }), d.name, on)) app.useDevice(input, d.key);
+    }
+    if (!there) say(u, p, "The one you chose is not connected, so Quikk uses the one of the system.", kit.c.muted);
+    p.y += 22;
 }
 
 fn privacy(u: *Ui, p: *Page) void {

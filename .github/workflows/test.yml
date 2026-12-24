@@ -34,7 +34,7 @@ jobs:
         run: |
           .github/run.sh <<< "zig build test"
           .github/run.sh <<< "zig build install node -Dtesting=true"
-          .github/run.sh <<< "zig build node"
+          .github/run.sh <<< "zig build install node"
       - name: Build a second version, to update to
         run: |
           case "$RUNNER_OS" in
@@ -62,6 +62,9 @@ jobs:
             Linux)
               .github/run.sh <<< "QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/channels.ts
                 QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/look.ts
+                QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/talk.ts
+                QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/files.ts
+                QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/camera.ts
                 node native/test/update-relay.ts old new" ;;
             Windows)
               .github/run.sh <<< "QUIKK_APP=$(cygpath -m "$PWD")/zig-out/bin/quikk-test.exe node native/test/channels.ts" ;;

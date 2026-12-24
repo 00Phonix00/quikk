@@ -207,7 +207,8 @@ fn channels(u: *Ui, r: Rect, s: *models.Space) void {
                         kit.avatar(u, who, x + 34, y + 4, 22, .{ .me = same(who.id, app.model.me) });
                         const talks = app.speaking(who.id);
                         if (talks) u.c.border(.{ .x = x + 32, .y = y + 2, .w = 26, .h = 26 }, @splat(9), 1.5, kit.c.online);
-                        _ = u.label(text(14, 400), who.name, x + 64, y, 30, w - 72, if (talks) kit.c.text else kit.c.muted);
+                        if (who.muted or who.deafened) kit.icon(u, if (who.deafened) icons.headphone_off else icons.mic_off, x + w - 24, y + 8, 14, kit.c.danger);
+                        _ = u.label(text(14, 400), who.name, x + 64, y, 30, w - @as(f32, if (who.muted or who.deafened) 94 else 72), if (talks) kit.c.text else kit.c.muted);
                     }
                     y += 30;
                 };

@@ -8,6 +8,7 @@ const icons = @import("icons.zig");
 const models = @import("model.zig");
 const menu = @import("menu.zig");
 const share = @import("share.zig");
+const sound = @import("sound.zig");
 const Ui = kit.Ui;
 const Rect = kit.Rect;
 const Color = kit.Color;
@@ -104,14 +105,20 @@ fn screen(u: *Ui, r: Rect, who: models.Person, radius: f32) void {
     if (!u.record and (!u.over(r) or u.now - moved_at > 2500)) return;
     if (!full) husk.redrawIn(@intCast(@max(1, 2550 - (u.now - moved_at))));
     const box = shown orelse r;
-    const nw = namePlate(u, who, box.x + 12, box.y + 12, box.w - 180, false);
+    const nw = namePlate(u, who, box.x + 12, box.y + 12, box.w - 180, null);
     badge(u, box.x + 12 + nw + 8, box.y + 15);
     const leave = "Stop watching";
     const lw = kit.buttonWidth(u, leave);
     const b: Rect = .{ .x = box.right() - lw - 12, .y = box.y + 12, .w = lw, .h = kit.button_height };
     // The picture must not shine through.
     u.c.round(b, 9, control);
-    if (round(u, id(.{"unwatch"}), leave, b)) share.watch(null);
+    if (round(u, id(.{"unwatch"}), leave, b)) return share.watch(null);
+    const hush = if (share.quiet) "Unmute sound" else "Mute sound";
+    const hw = kit.buttonWidth(u, hush);
+    const q: Rect = .{ .x = b.x - hw - 8, .y = b.y, .w = hw, .h = b.h };
+    if (q.x < box.x + 12 + nw + 56 or !sound.known(sound.ofScreen(who.id))) return;
+    u.c.round(q, 9, control);
+    if (round(u, id(.{"hush"}), hush, q)) share.setQuiet(!share.quiet);
 }
 
 /// A button with words, for the dark stage.
@@ -133,12 +140,12 @@ fn badge(u: *Ui, x: f32, y: f32) void {
 }
 
 /// A name on a dark plate, so it can be read over anything. Returns its width.
-fn namePlate(u: *Ui, who: models.Person, x: f32, y: f32, most: f32, muted: bool) f32 {
+fn namePlate(u: *Ui, who: models.Person, x: f32, y: f32, most: f32, off: ?[]const u8) f32 {
     const s = text(14, 650);
-    const sign: f32 = if (muted) 20 else 0;
+    const sign: f32 = if (off != null) 20 else 0;
     const w = @min(@max(40, most), @ceil(u.t.width(s, who.name)) + 20 + sign);
     u.c.round(.{ .x = x, .y = y, .w = w, .h = 26 }, 8, hex(0).fade(0.6));
-    if (muted) kit.icon(u, icons.mic_off, x + 9, y + 6, 14, hex(0xff7b80));
+    if (off) |i| kit.icon(u, i, x + 9, y + 6, 14, hex(0xff7b80));
     _ = u.label(s, who.name, x + 10 + sign, y, 26, w - 20 - sign, ink);
     return w;
 }
@@ -186,28 +193,30 @@ fn tile(u: *Ui, box: Rect, who: models.Person, small: bool, joined: bool) void {
     const mine = same(who.id, app.model.me);
     const talks = app.speaking(who.id);
     const k = id(.{ "tile", &who.id });
-    const b = u.button(k, std.fmt.allocPrint(app.arena(), "{s} in voice{s}", .{ who.name, if (talks) ", speaking" else "" }) catch "", box);
+    const b = u.button(k, std.fmt.allocPrint(app.arena(), "{s} in voice{s}", .{ who.name, if (who.deafened) ", deafened" else if (who.muted) ", muted" else if (talks) ", speaking" else "" }) catch "", box);
     const back = backs[std.hash.Wyhash.hash(3, &who.id) % backs.len];
     const radius: f32 = if (small) 10 else 14;
     u.c.round(box, radius, if (b.hover) back.over(0.88, hex(0xffffff)) else back);
+    const seen = who.camera and joined and share.face(u, who.id, box, radius);
+    if (seen) u.note(if (mine) "Your camera" else std.fmt.allocPrint(app.arena(), "{s}'s camera", .{who.name}) catch "", box);
     if (talks) {
         u.c.border(box, @splat(radius), 3, kit.dark.online);
         u.c.border(box.inset(3, 3), @splat(radius - 3), 1.5, stage);
     }
     const watchable = who.sharing and joined and !mine;
     const offers = watchable and !small;
+    const watch_label = "Watch screen";
     const face = std.math.clamp(box.h * 0.42, 34, 112);
     const lift: f32 = if (offers) (kit.button_height + 10) * 0.5 else 0;
-    kit.avatar(u, who, box.x + (box.w - face) / 2, box.y + (box.h - face) / 2 - lift, face, .{ .me = mine, .hover = b.hover, .key = k });
+    if (!seen) kit.avatar(u, who, box.x + (box.w - face) / 2, box.y + (box.h - face) / 2 - lift, face, .{ .me = mine, .hover = b.hover, .key = k });
     const inner: f32 = if (small) 6 else 10;
-    _ = namePlate(u, who, box.x + inner, box.bottom() - inner - 26, box.w - 2 * inner, mine and app.muted);
+    _ = namePlate(u, who, box.x + inner, box.bottom() - inner - 26, box.w - 2 * inner, if (who.deafened) icons.headphone_off else if (who.muted) icons.mic_off else null);
     if (who.sharing) badge(u, box.right() - inner - 40, box.y + inner);
     if (offers) {
         // Asks for the pictures, which are sent to nobody else.
-        const watch = "Watch screen";
-        const ww = kit.buttonWidth(u, watch);
+        const ww = kit.buttonWidth(u, watch_label);
         const name = std.fmt.allocPrint(app.arena(), "Watch {s}'s screen", .{who.name}) catch "";
-        if (labelled(u, id(.{ "watch", &who.id }), name, watch, .{ .x = box.x + (box.w - ww) / 2, .y = box.y + (box.h + face) / 2 - lift + 10, .w = ww, .h = kit.button_height })) return share.watch(who.id);
+        if (labelled(u, id(.{ "watch", &who.id }), name, watch_label, .{ .x = box.x + (box.w - ww) / 2, .y = if (seen) box.y + (box.h - kit.button_height) / 2 else box.y + (box.h + face) / 2 - lift + 10, .w = ww, .h = kit.button_height })) return share.watch(who.id);
     }
     if (u.asked(b.hover)) menu.open(u, .{ .person = who.id });
     if (!b.clicked) return;
@@ -238,13 +247,16 @@ fn controls(u: *Ui, r: Rect, p: app.Place, joined: bool) void {
         if (kit.button(u, id(.{"join"}), "Join voice", .{ .x = r.x + (r.w - jw) / 2, .y = y + 10, .w = jw, .h = 44 }, .{ .kind = .primary })) app.joinVoice(p);
         return;
     }
-    const w = 8 + 4 * (48 + 8) + 68 + 8;
+    const w = 8 + 5 * (48 + 8) + 68 + 8;
     var x = r.x + (r.w - w) / 2;
     u.c.round(.{ .x = x, .y = y, .w = w, .h = bar_h }, 32, hex(0x16161a));
     x += 8;
     if (circle(u, id(.{"call-mute"}), if (app.muted) "Unmute" else "Mute", if (app.muted) icons.mic_off else icons.mic, x, y + 8, 48, if (app.muted) .off else .plain)) app.toggleMute();
     x += 56;
     if (circle(u, id(.{"call-deafen"}), if (app.deafened) "Undeafen" else "Deafen", if (app.deafened) icons.headphone_off else icons.headphones, x, y + 8, 48, if (app.deafened) .off else .plain)) app.toggleDeafen();
+    x += 56;
+    const filming = share.filming();
+    if (circle(u, id(.{"call-camera"}), if (filming) "Turn off camera" else "Turn on camera", if (filming) icons.video else icons.video_off, x, y + 8, 48, if (filming) .on else .plain)) if (filming) share.stopFilming() else share.film();
     x += 56;
     const showing = share.sharing();
     if (circle(u, id(.{"call-screen"}), if (showing) "Stop sharing" else "Share your screen", if (showing) icons.monitor_x else icons.monitor_up, x, y + 8, 48, if (showing) .on else .plain)) if (showing) share.stop() else share.start();

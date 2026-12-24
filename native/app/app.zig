@@ -15,6 +15,7 @@ pub const sounds = @import("sounds.zig");
 const menu = @import("menu.zig");
 const share = @import("share.zig");
 const pictures = @import("pictures.zig");
+pub const files = @import("files.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
 const Buffer = kit.Buffer;
@@ -70,7 +71,7 @@ pub const Popover = struct {
     anchor: kit.Rect,
     fresh: bool = true,
 };
-pub const Dialog = union(enum) { welcome, restore, unlock, relay, switcher, friend, server, invite: Hash, banned: Hash, leave: Hash, remove: struct { space: Hash, who: Hash, ban: bool }, channel: struct { space: Hash, category: []const u8 }, edit_channel: Place, delete_channel: Place, updates, words };
+pub const Dialog = union(enum) { welcome, restore, unlock, relay, switcher, friend, server, invite: Hash, banned: Hash, leave: Hash, remove: struct { space: Hash, who: Hash, ban: bool }, channel: struct { space: Hash, category: []const u8 }, edit_channel: Place, delete_channel: Place, updates, words, picture: models.File };
 
 pub var server: ?Hash = null;
 pub var place: ?Place = null;
@@ -112,6 +113,13 @@ const Prefs = struct {
     lastRead: std.json.ArrayHashMap(i64) = .{},
     opened: []const []const u8 = &.{},
     blocked: []const []const u8 = &.{},
+    notices: []const u8 = "all",
+    microphone: []const u8 = "",
+    speakers: []const u8 = "",
+    /// The key to hold while talking, if there is one.
+    talk: []const u8 = "",
+    /// How loud some people are for us, in percent.
+    volumes: std.json.ArrayHashMap(u16) = .{},
 };
 
 /// Before we know whose files these are, there is no node.
@@ -217,7 +225,17 @@ fn start(n: *core.node.Node) void {
         last_read = p.lastRead.map;
         for (p.opened) |x| opened.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
         for (p.blocked) |x| models.blocked.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
+        sounds.notices = std.meta.stringToEnum(sounds.Notices, p.notices) orelse .all;
+        sound.audio.microphone = p.microphone;
+        sound.audio.speakers = p.speakers;
+        setTalk(std.meta.stringToEnum(husk.held.Key, p.talk));
         hushBlocked();
+        var it = p.volumes.map.iterator();
+        while (it.next()) |v| {
+            const who = core.sys.unhex(32, v.key_ptr.*) catch continue;
+            volumes.put(gpa, who, @min(200, v.value_ptr.*)) catch continue;
+            sound.setGain(who, @as(f32, @floatFromInt(@min(200, v.value_ptr.*))) / 100);
+        }
     } else |_| {}
     core.update.changed = &husk.redraw;
     obstacle = core.update.obstacle();
@@ -231,7 +249,9 @@ fn save() void {
     for (opened.keys()) |k| ids.append(a, a.dupe(u8, &std.fmt.bytesToHex(k, .lower)) catch return) catch return;
     var no: std.ArrayList([]const u8) = .empty;
     for (models.blocked.keys()) |k| no.append(a, hexOf(k)) catch return;
-    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .picture = my_picture, .sounds = @tagName(sounds.volume), .updates = updates, .lastRead = .{ .map = last_read }, .opened = ids.items };
+    var loud: std.StringArrayHashMapUnmanaged(u16) = .empty;
+    for (volumes.keys(), volumes.values()) |k, v| loud.put(a, hexOf(k), v) catch return;
+    const p: Prefs = .{ .blocked = no.items, .volumes = .{ .map = loud }, .notices = @tagName(sounds.notices), .microphone = sound.audio.microphone, .speakers = sound.audio.speakers, .talk = if (talkKey()) |k| @tagName(k) else "", .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .picture = my_picture, .sounds = @tagName(sounds.volume), .updates = updates, .lastRead = .{ .map = last_read }, .opened = ids.items };
     _ = run("prefs", .{ .value = json(p) });
 }
 
@@ -337,6 +357,7 @@ pub fn closeDialog(u: *Ui) void {
 fn sync() void {
     model.sync(my_name, my_bio, my_picture);
     sounds.listen();
+    files.sync();
     chat.forget();
     if (server) |s| if (model.space(s) == null) openHome();
     if (voice) |v| if (model.space(v.space)) |s| {
@@ -595,8 +616,11 @@ pub fn send(text: []const u8) bool {
     const p = place orelse return false;
     if (toWait() > 0) return false;
     const reply: ?[]const u8 = if (reply_to) |r| hexOf(r) else null;
-    if (!postHere(.{ .t = "msg", .text = text, .channel = if (p.peer == null) @as(?[]const u8, p.name()) else null, .reply = reply })) return false;
+    const with = files.settle(p, (here() orelse return false).id) orelse return false;
+    if (!postHere(.{ .t = "msg", .text = text, .files = if (with.len > 0) @as(?@TypeOf(with), with) else null, .channel = if (p.peer == null) @as(?[]const u8, p.name()) else null, .reply = reply })) return false;
+    files.clear(p);
     reply_to = null;
+    typing(false);
     chat.toEnd();
     return true;
 }
@@ -656,6 +680,7 @@ pub fn unban(space: Hash, who: Hash) void {
     sync();
 }
 pub fn leaveServer(space: Hash) void {
+    files.leave(space);
     _ = run("leave", .{ .space = hexOf(space) });
     sync();
 }
@@ -730,6 +755,62 @@ pub fn setLight(on: bool) void {
     husk.redraw();
 }
 
+/// How loud people are for us, in percent, where that is not 100.
+var volumes: std.AutoArrayHashMapUnmanaged(Hash, u16) = .empty;
+pub fn volumeOf(who: Hash) u16 {
+    return volumes.get(who) orelse 100;
+}
+/// `done` once the person lets go, because writing it down takes longer than hearing it.
+pub fn setVolumeOf(who: Hash, percent: u16, done: bool) void {
+    if (percent == 100) _ = volumes.orderedRemove(who) else volumes.put(gpa, who, percent) catch return;
+    sound.setGain(who, @as(f32, @floatFromInt(percent)) / 100);
+    if (done) save();
+}
+
+/// When we last said that we are writing, and where.
+var said_typing: ?struct { place: Place, at: i64 } = null;
+/// Tells the others here that we are writing, now and then while we are.
+pub fn typing(on: bool) void {
+    const p = place orelse return;
+    const s = here() orelse return;
+    const now = core.sys.now();
+    if (on) {
+        if (said_typing) |*x| if (x.place.eql(p) and now - x.at < 3000) return;
+        said_typing = .{ .place = p, .at = now };
+    } else {
+        if (said_typing == null) return;
+        said_typing = null;
+    }
+    node.sendTyping(s.id, p.name(), on);
+}
+/// Who is writing here, as a sentence. Empty while nobody is.
+pub fn typingNote() []const u8 {
+    const p = place orelse return "";
+    const s = here() orelse return "";
+    const now = core.sys.now();
+    var who: std.ArrayList([]const u8) = .empty;
+    var it = model.people.valueIterator();
+    while (it.next()) |x| {
+        const t = x.typing orelse continue;
+        const left = core.node.Typing.lasts - (now - t.at);
+        if (left <= 0 or !same(t.space, s.id) or !std.mem.eql(u8, t.channel(), p.name()) or models.blocked.contains(x.id)) continue;
+        who.append(arena(), x.name) catch return "";
+        husk.redrawIn(@intCast(left + 20));
+    }
+    const n = who.items;
+    std.mem.sort([]const u8, n, {}, struct {
+        fn before(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.before);
+    return switch (n.len) {
+        0 => "",
+        1 => std.fmt.allocPrint(arena(), "{s} is typing…", .{n[0]}),
+        2 => std.fmt.allocPrint(arena(), "{s} and {s} are typing…", .{ n[0], n[1] }),
+        else => "Several people are typing…",
+    } catch "";
+}
+
 pub fn toggleMute() void {
     muted = !muted;
     if (!muted) deafened = false;
@@ -739,13 +820,47 @@ pub fn toggleMute() void {
 fn tellSound() void {
     sound.muted.store(muted, .monotonic);
     sound.deafened.store(deafened, .monotonic);
+    node.setMuted(muted, deafened);
 }
 
 pub fn joinVoice(p: Place) void {
     if (voice) |*v| if (v.eql(p)) return;
     if (run("voice", .{ .space = hexOf(p.space), .id = p.name() }) == null) return;
-    if (voice == null) sound.start(.{ .send = sendSound, .changed = husk.redraw, .pretend = husk.testing });
+    node.setMuted(muted, deafened);
+    if (voice == null) startSound();
     voice = p;
+}
+fn startSound() void {
+    sound.start(.{ .send = sendSound, .changed = husk.redraw, .talks = talks, .pretend = husk.testing });
+}
+/// Uses another microphone or other speakers, in a call right away.
+pub fn useDevice(input: bool, key: []const u8) void {
+    const own = gpa.dupe(u8, key) catch return;
+    // The sound reads these only while it starts.
+    if (voice != null) sound.stop();
+    if (input) sound.audio.microphone = own else sound.audio.speakers = own;
+    if (voice != null) startSound();
+    save();
+}
+/// The number of the key to hold while talking, or 255. Read from the thread with the sound.
+var talk: std.atomic.Value(u8) = .init(255);
+fn talks() ?bool {
+    return husk.held.down(talkKey() orelse return null);
+}
+pub fn talkKey() ?husk.held.Key {
+    const k = talk.load(.monotonic);
+    return if (k == 255) null else @fromBackingInt(@intCast(k));
+}
+fn setTalk(k: ?husk.held.Key) void {
+    talk.store(if (k) |x| @backingInt(x) else 255, .monotonic);
+}
+pub fn chooseTalk(k: ?husk.held.Key) void {
+    setTalk(k);
+    save();
+}
+pub fn setNotices(n: sounds.Notices) void {
+    sounds.notices = n;
+    save();
 }
 pub fn leaveVoice() void {
     _ = run("voice", .{ .id = "" });
@@ -754,11 +869,11 @@ pub fn leaveVoice() void {
     share.settle();
 }
 fn sendSound(packet: []const u8) void {
-    node.speak(packet);
+    node.speak(.voice, packet);
 }
-pub fn hear(from: Hash, packet: []const u8) void {
+pub fn hear(from: Hash, what: core.node.Heard, packet: []const u8) void {
     if (hushed.load(.acquire)) |all| for (all.*) |x| if (same(x, from)) return;
-    sound.hear(from, packet);
+    sound.hear(if (what == .voice) from else sound.ofScreen(from), packet);
 }
 pub fn speaking(who: Hash) bool {
     return sound.speaking(if (same(who, model.me)) null else who);

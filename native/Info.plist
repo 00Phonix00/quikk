@@ -14,5 +14,6 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Quikk connects straight to your friends' computers, including ones on your own network.</string>
   <key>NSMicrophoneUsageDescription</key><string>Friends in the same voice channel hear you.</string>
+  <key>NSCameraUsageDescription</key><string>Friends in the same voice channel see you when you turn on your camera.</string>
 </dict>
 </plist>

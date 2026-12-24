@@ -12,6 +12,7 @@ const update = @import("update.zig");
 const rules = @import("rules.zig");
 const Chain = @import("chain.zig").Chain;
 const screen = @import("screen.zig");
+const files = @import("files.zig");
 const Ed25519 = std.crypto.sign.Ed25519;
 const X25519 = std.crypto.dh.X25519;
 const Blake3 = std.crypto.hash.Blake3;
@@ -234,8 +235,26 @@ pub const Room = struct {
     }
 };
 
+/// A conversation somebody is writing in. Direct ones have no channel.
+pub const Typing = struct {
+    space: Hash,
+    id: [40]u8 = @splat(0),
+    len: u8 = 0,
+    at: i64 = 0,
+
+    /// It has to be said again before this many milliseconds are over.
+    pub const lasts = 6000;
+    pub fn channel(t: *const Typing) []const u8 {
+        return t.id[0..t.len];
+    }
+};
+
 /// First byte of a piece of sound, followed by its size. See `relay.data_mark`.
 const sound_mark = 2;
+/// What the computer of somebody plays while they show their screen.
+const screen_sound_mark = 5;
+pub const Heard = enum { voice, screen };
+pub const Hear = *const fn (from: Hash, what: Heard, sound: []const u8) void;
 pub const max_sound = 1500;
 /// Sound is filled up to a multiple of this, because its size hints at what is being said.
 const sound_step = 160;
@@ -267,15 +286,15 @@ pub const Peer = struct {
     port: u16 = 0,
     ready: bool = false,
     voice: ?Room = null,
-    /// They show their screen, and whether we asked to see it.
-    sharing: bool = false,
-    watched: bool = false,
-    /// What came of a picture so far.
-    picture: std.ArrayList(u8) = .empty,
-    /// They see ours, whether they skipped a picture, and how many are on their way.
-    watching: bool = false,
-    missed: bool = false,
-    unseen: u32 = 0,
+    /// Their screen and camera, and ours. See screen.zig.
+    views: [2]screen.View = @splat(.{}),
+    /// They want the sound of our computer with our screen.
+    hears: bool = false,
+    /// They can't be heard, or hear nobody.
+    muted: bool = false,
+    deafened: bool = false,
+    /// Where they are writing something, and since when.
+    typing: ?Typing = null,
     /// Boxes they want to hear about.
     boxes: std.AutoHashMapUnmanaged(Hash, void) = .empty,
     /// What we asked them to watch.
@@ -326,6 +345,11 @@ pub const Wire = struct {
     relay: bool = false,
     /// Whether the sender shows their screen, or wants to see ours.
     screen: bool = false,
+    /// The same for a camera, and for the sound that goes with a screen.
+    camera: bool = false,
+    sound: bool = false,
+    muted: bool = false,
+    deafened: bool = false,
 };
 
 const PersonAddress = struct { id: []const u8, addresses: []const []const u8, relays: []const []const u8 = &.{} };
@@ -394,7 +418,7 @@ pub const Options = struct {
     /// Run as nothing but a relay, for nobody in particular.
     only_relay: bool = false,
     /// Receives what others say in the voice channel we are in. Called from any thread.
-    hear: ?*const fn (from: Hash, sound: []const u8) void = null,
+    hear: ?Hear = null,
     /// Receives pictures of the screen we watch. Called from any thread.
     see: ?screen.See = null,
     /// Receives a JSON text for every change. Called from any thread; must not block.
@@ -405,12 +429,17 @@ pub const Node = struct {
     lock: sys.Mutex = .{},
     dir: []const u8,
     emitFn: *const fn (json: []const u8) void,
-    hearFn: ?*const fn (from: Hash, sound: []const u8) void = null,
+    hearFn: ?Hear = null,
     voice: ?Room = null,
     seeFn: ?screen.See = null,
-    /// Whether we show our screen, and whose we want to see.
-    sharing: bool = false,
+    files: files.State = .{},
+    muted: bool = false,
+    deafened: bool = false,
+    /// Whether we show our screen and our camera, whose screen we want to see, and whether we
+    /// want to see cameras.
+    sharing: [2]bool = @splat(false),
     watched: ?Hash = null,
+    cameras: bool = false,
     seed: Hash,
     /// Opens the files we keep.
     disk_key: Hash,
@@ -759,7 +788,7 @@ pub const Node = struct {
     fn stateJson(n: *Node, a: Allocator) !std.json.Value {
         // Built as text once and parsed back, so it can be nested in replies.
         const SpaceJson = struct { id: []const u8, name: []const u8, peer: ?[]const u8, owner: ?[]const u8, outside: bool, gone: []const []const u8 };
-        const OnlineJson = struct { id: []const u8, status: []const u8, direct: bool, voice: ?struct { space: []const u8, channel: []const u8 } };
+        const OnlineJson = struct { id: []const u8, status: []const u8, direct: bool, voice: ?struct { space: []const u8, channel: []const u8 }, muted: bool, typing: ?[]const u8 };
         const retired = try a.alloc([]const u8, n.retired.count());
         for (retired, n.retired.keys()) |*to, id| to.* = try a.dupe(u8, &sys.hex(id));
         var spaces: std.ArrayList(SpaceJson) = .empty;
@@ -770,7 +799,7 @@ pub const Node = struct {
         }
         var online: std.ArrayList(OnlineJson) = .empty;
         for (n.peers.items) |p| if (p.ready and p.shared.items.len > 0)
-            try online.append(a, .{ .voice = if (p.voice) |v| .{ .space = try a.dupe(u8, &sys.hex(v.space)), .channel = try a.dupe(u8, v.channel()) } else null, .id = try a.dupe(u8, &sys.hex(p.id())), .status = p.status, .direct = p.ip.len > 0 });
+            try online.append(a, .{ .voice = if (p.voice) |v| .{ .space = try a.dupe(u8, &sys.hex(v.space)), .channel = try a.dupe(u8, v.channel()) } else null, .id = try a.dupe(u8, &sys.hex(p.id())), .status = p.status, .direct = p.ip.len > 0, .muted = p.muted, .typing = if (p.typing) |t| try a.dupe(u8, t.channel()) else null });
         const text = try toJson(a, .{
             .me = &sys.hex(n.me.id()),
             .number = &try names.numberNow(n.me.id()),
@@ -933,14 +962,33 @@ pub const Node = struct {
     pub fn sendVoice(n: *Node, p: *Peer) void {
         const v = n.voice orelse return send(p, .{ .t = "voice" });
         // Others only learn that we are not anywhere they know.
-        if (p.shares(v.space)) send(p, .{ .t = "voice", .space = &sys.hex(v.space), .item = v.channel(), .screen = n.sharing }) else send(p, .{ .t = "voice" });
+        if (p.shares(v.space)) send(p, .{ .t = "voice", .space = &sys.hex(v.space), .item = v.channel(), .screen = n.sharing[0], .camera = n.sharing[1], .muted = n.muted, .deafened = n.deafened }) else send(p, .{ .t = "voice" });
+    }
+
+    /// Lets others see that we can't be heard, or can't hear.
+    pub fn setMuted(n: *Node, muted: bool, deafened: bool) void {
+        n.lock.lock();
+        defer n.lock.unlock();
+        if (n.muted == muted and n.deafened == deafened) return;
+        n.muted = muted;
+        n.deafened = deafened;
+        if (n.voice != null) for (n.peers.items) |p| if (p.ready and !p.network) n.sendVoice(p);
+        n.emitState();
+    }
+
+    /// Tells those who can read a conversation that we are writing there, or no longer.
+    pub fn sendTyping(n: *Node, space: Hash, channel: []const u8, on: bool) void {
+        n.lock.lock();
+        defer n.lock.unlock();
+        for (n.peers.items) |p| if (p.ready and !p.network and p.shares(space))
+            send(p, .{ .t = "typing", .space = &sys.hex(space), .item = channel, .status = if (on) "on" else "" });
     }
 
     /// Sends a piece of sound to everybody in the same voice channel.
-    pub fn speak(n: *Node, sound: []const u8) void {
+    pub fn speak(n: *Node, what: Heard, sound: []const u8) void {
         if (sound.len == 0 or sound.len > max_sound) return;
         var out: [3 + max_sound + sound_step]u8 = @splat(0);
-        out[0] = sound_mark;
+        out[0] = if (what == .voice) sound_mark else screen_sound_mark;
         std.mem.writeInt(u16, out[1..3], @intCast(sound.len), .little);
         @memcpy(out[3..][0..sound.len], sound);
         const size = 3 + (sound.len + sound_step - 1) / sound_step * sound_step;
@@ -948,11 +996,12 @@ pub const Node = struct {
         defer n.lock.unlock();
         const v = n.voice orelse return;
         for (n.peers.items) |p| if (p.voice) |x| {
+            if (what == .screen and !(p.hears and p.views[0].watching)) continue;
             if (x.eql(v) and p.shares(v.space) and p.link.backlog() < max_sound_backlog) p.link.send(out[0..size]);
         };
     }
 
-    fn listen(n: *Node, p: *Peer, sound: []const u8) !void {
+    fn listen(n: *Node, p: *Peer, what: Heard, sound: []const u8) !void {
         if (p.network or sound.len < 3 or sound.len > 2 + max_sound + sound_step) return error.TooLong;
         const len = std.mem.readInt(u16, sound[0..2], .little);
         if (len == 0 or len > max_sound or len > sound.len - 2) return error.TooLong;
@@ -961,8 +1010,9 @@ pub const Node = struct {
             defer n.lock.unlock();
             const v = n.voice orelse return;
             if (p.voice == null or !p.voice.?.eql(v) or !p.shares(v.space)) return;
+            if (what == .screen and !p.views[0].watched) return;
         }
-        if (n.hearFn) |hear| hear(p.id(), sound[2..][0..len]);
+        if (n.hearFn) |hear| hear(p.id(), what, sound[2..][0..len]);
     }
 
     /// Shows that `who` knows a space without naming it to people who do not.
@@ -1244,6 +1294,7 @@ pub const Node = struct {
                 n.lock.lock();
                 defer n.lock.unlock();
                 relay.tick(n);
+                files.tick(n);
                 n.dialAll() catch {};
                 if (tick % 20 == 19) n.broadcast(.{ .t = "ping" });
             }
@@ -1320,7 +1371,7 @@ pub const Node = struct {
             p.relays.deinit(gpa);
             p.link.deinit();
             p.tags.deinit(gpa);
-            p.picture.deinit(gpa);
+            for (&p.views) |*v| v.picture.deinit(gpa);
             p.shared.deinit(gpa);
             if (p.ready) gpa.free(p.status);
             gpa.destroy(p);
@@ -1414,10 +1465,16 @@ pub const Node = struct {
         defer arena.deinit();
         const a = arena.allocator();
         if (text.len > 0 and text[0] == relay.data_mark) return if (p.ready) relay.data(n, p, text) else error.ExpectedHello;
-        if (text.len > 0 and text[0] == sound_mark) return n.listen(p, text[1..]);
+        if (text.len > 0 and text[0] == sound_mark) return n.listen(p, .voice, text[1..]);
+        if (text.len > 0 and text[0] == screen_sound_mark) return n.listen(p, .screen, text[1..]);
         if (text.len > 0 and text[0] == screen.mark) return screen.take(n, p, text);
+        if (text.len > 0 and text[0] == files.mark) return files.take(n, p, text);
         const w = try std.json.parseFromSliceLeaky(Wire, a, text, .{ .ignore_unknown_fields = true });
         if (!p.ready and !eql(w.t, "hello") and !eql(w.t, "release")) return error.ExpectedHello;
+        // These read and write large files, which must not hold up the rest.
+        if (eql(w.t, "want")) return files.give(n, p, w);
+        if (eql(w.t, "lack")) return files.lack(n, p, w);
+        if (eql(w.t, "got")) return files.received(n, p, w);
 
         n.lock.lock();
         defer n.lock.unlock();
@@ -1480,16 +1537,32 @@ pub const Node = struct {
             n.emitState();
         } else if (eql(w.t, "voice")) {
             p.voice = if (w.item.len > 0) try Room.init(try sys.unhex(32, w.space), w.item) else null;
-            p.sharing = w.screen and p.voice != null;
+            for (&p.views, [2]bool{ w.screen, w.camera }) |*v, on| v.sharing = on and p.voice != null;
+            p.muted = w.muted;
+            p.deafened = w.deafened;
             screen.ask(n, p);
             n.emitState();
+        } else if (eql(w.t, "typing")) {
+            const space = try sys.unhex(32, w.space);
+            if (w.item.len > 40) return error.TooLong;
+            if (!p.shares(space)) return;
+            const was = p.typing;
+            p.typing = null;
+            if (w.status.len > 0) {
+                var now: Typing = .{ .space = space, .len = @intCast(w.item.len), .at = sys.now() };
+                @memcpy(now.id[0..w.item.len], w.item);
+                p.typing = now;
+                // Nobody can keep us busy by saying the same again and again.
+                if (was) |x| if (eql(&x.space, &space) and eql(x.channel(), w.item) and now.at - x.at < 1000) {
+                    p.typing.?.at = x.at;
+                    return;
+                };
+            } else if (was == null) return;
+            n.emitState();
         } else if (eql(w.t, "watch")) {
-            // A first picture has to stand by itself.
-            p.missed = true;
-            p.unseen = 0;
-            p.watching = w.screen and n.sharing;
+            screen.asked(n, p, w);
         } else if (eql(w.t, "seen")) {
-            p.unseen -|= 1;
+            p.views[@intFromBool(w.camera)].unseen -|= 1;
         } else if (eql(w.t, "have")) {
             const space = try sys.unhex(32, w.space);
             // They may have matched a space a moment before we did.

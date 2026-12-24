@@ -2,7 +2,7 @@
 //! Knows nothing about people or connections.
 const std = @import("std");
 const core = @import("core");
-const audio = @import("audio.zig");
+pub const audio = @import("audio.zig");
 const voice = core.voice;
 const gpa = std.heap.c_allocator;
 const sleepMs = core.sys.sleepMs;
@@ -35,12 +35,12 @@ const Ring = struct {
         r.in.store(at +% @as(u32, @intCast(from.len)), .release);
     }
     /// Adds what there is onto \`to\`, or replaces it.
-    fn read(r: *Ring, to: []f32, comptime add: bool) usize {
+    fn read(r: *Ring, to: []f32, comptime add: bool, gain: f32) usize {
         const at = r.out.load(.monotonic);
         const n = @min(r.len(), to.len);
         for (to[0..n], 0..) |*x, i| {
             const y = r.data[(at +% @as(u32, @intCast(i))) % size];
-            x.* = if (add) x.* + y else y;
+            x.* = if (add) x.* + y * gain else y;
         }
         r.out.store(at +% @as(u32, @intCast(n)), .release);
         return n;
@@ -63,6 +63,7 @@ const Speaker = struct {
     /// Only the playing side touches this.
     going: bool = false,
     heard_at: std.atomic.Value(i64) = .init(0),
+    gain: std.atomic.Value(f32) = .init(1),
 };
 
 pub const Options = struct {
@@ -70,9 +71,15 @@ pub const Options = struct {
     send: *const fn (packet: []const u8) void,
     /// Called when somebody starts or stops speaking.
     changed: *const fn () void,
+    /// Whether the person holds the key to talk. Null when they need none.
+    talks: *const fn () ?bool = always,
     /// A tone instead of the microphone, and nothing on the speakers.
     pretend: bool = false,
 };
+
+fn always() ?bool {
+    return null;
+}
 
 pub var muted: std.atomic.Value(bool) = .init(false);
 pub var deafened: std.atomic.Value(bool) = .init(false);
@@ -128,6 +135,29 @@ fn spokeAfter(id: [32]u8, when: i64) bool {
     return false;
 }
 
+/// Whether anything ever came from them in this call.
+pub fn known(id: [32]u8) bool {
+    return spokeAfter(id, 0);
+}
+
+/// People who are louder or quieter for us than they are. Guarded by `lock`.
+var gains: std.AutoHashMapUnmanaged([32]u8, f32) = .empty;
+pub fn setGain(who: [32]u8, gain: f32) void {
+    lock.lock();
+    defer lock.unlock();
+    gains.put(gpa, who, gain) catch return;
+    for (&speakers) |*slot| if (slot.load(.acquire)) |s| {
+        if (std.mem.eql(u8, &s.who, &who)) s.gain.store(gain, .monotonic);
+    };
+}
+
+/// The sound of somebody's computer comes next to their voice, under a name of its own.
+pub fn ofScreen(who: [32]u8) [32]u8 {
+    var out = who;
+    for (&out) |*b| b.* = ~b.*;
+    return out;
+}
+
 /// Takes a packet from somebody else.
 pub fn hear(who: [32]u8, packet: []const u8) void {
     if (deafened.load(.monotonic)) return;
@@ -143,13 +173,14 @@ pub fn hear(who: [32]u8, packet: []const u8) void {
         if (core.sys.now() - s.heard_at.load(.monotonic) < 30_000) continue;
         s.decoder = .{};
         s.who = who;
+        s.gain.store(gains.get(who) orelse 1, .monotonic);
         break s;
     } else blk: {
         const slot = for (&speakers) |*slot| {
             if (slot.load(.monotonic) == null) break slot;
         } else return;
         const s = gpa.create(Speaker) catch return;
-        s.* = .{ .who = who };
+        s.* = .{ .who = who, .gain = .init(gains.get(who) orelse 1) };
         slot.store(s, .release);
         break :blk s;
     };
@@ -169,6 +200,7 @@ fn work() void {
     var silent_for: u32 = 0;
     var dead_for: u32 = 0;
     var was_speaking = false;
+    var held_at: i64 = 0;
     while (on.load(.acquire)) {
         if (options.pretend) {
             var tone: [chunk]f32 = undefined;
@@ -189,7 +221,7 @@ fn work() void {
         if (microphone.len() < chunk) continue;
 
         var in: [chunk]f32 = undefined;
-        _ = microphone.read(&in, false);
+        _ = microphone.read(&in, false, 1);
         const loud = loudness(&in);
         // Without permission macOS sends perfect silence.
         dead_for = if (loud == 0) dead_for + 1 else 0;
@@ -199,6 +231,10 @@ fn work() void {
             options.changed();
         }
         silent_for = if (loud < quiet) silent_for + 1 else 0;
+        // The end of a word may come after the key.
+        if (options.talks()) |down| if (down) {
+            held_at = core.sys.now();
+        } else if (core.sys.now() - held_at > 250) continue;
         if (muted.load(.monotonic) or silent_for > 25) continue;
         var out: [voice.max_packet]u8 = undefined;
         options.send(encoder.encode(&in, &out));
@@ -238,7 +274,7 @@ fn mix(out: []f32) void {
         }
         if (s.ring.len() > too_late) s.ring.skipTo(cushion);
         if (!s.going) s.going = s.ring.len() >= cushion;
-        if (s.going and s.ring.read(out, true) < out.len) s.going = false;
+        if (s.going and s.ring.read(out, true, s.gain.load(.monotonic)) < out.len) s.going = false;
     };
     for (out) |*x| x.* = std.math.clamp(x.*, -1, 1);
 }
@@ -282,6 +318,10 @@ test "the engine sends, plays, mutes and deafens" {
     };
     try soon.soon(soon.sending);
     try soon.soon(soon.both);
+    try soon.soon(soon.playing);
+    setGain(@splat(1), 0);
+    try soon.soon(soon.silent);
+    setGain(@splat(1), 1);
     try soon.soon(soon.playing);
     deafened.store(true, .monotonic);
     try soon.soon(soon.silent);

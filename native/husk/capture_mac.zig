@@ -40,12 +40,32 @@ fn over(_: id, _: SEL, _: id, _: id) callconv(.c) void {
     sink.ended(.stopped);
 }
 fn got(_: id, _: SEL, _: id, sample: id, kind: isize) callconv(.c) void {
+    if (kind == 1) return sound(sample);
     if (kind != 0) return;
     const b = CMSampleBufferGetImageBuffer(sample);
     if (b == null or CVPixelBufferLockBaseAddress(b, 1) != 0) return;
     defer _ = CVPixelBufferUnlockBaseAddress(b, 1);
     const px = CVPixelBufferGetBaseAddress(b) orelse return;
     sink.picture(@ptrCast(@alignCast(px)), CVPixelBufferGetBytesPerRow(b) / 4, CVPixelBufferGetWidth(b), CVPixelBufferGetHeight(b));
+}
+
+const Block = opaque {};
+extern "c" fn CMSampleBufferGetDataBuffer(b: id) ?*Block;
+extern "c" fn CMBlockBufferCopyDataBytes(b: *Block, at: usize, len: usize, to: *anyopaque) i32;
+extern "c" fn CMBlockBufferGetDataLength(b: *Block) usize;
+/// What the computer plays, as single numbers one after the other.
+fn sound(sample: id) void {
+    const heard = @import("playback.zig").heard orelse return;
+    const b = CMSampleBufferGetDataBuffer(sample) orelse return;
+    const all = CMBlockBufferGetDataLength(b) / 4;
+    var at: usize = 0;
+    while (at < all) {
+        var x: [960]f32 = undefined;
+        const n = @min(x.len, all - at);
+        if (CMBlockBufferCopyDataBytes(b, at * 4, n * 4, &x) != 0) return;
+        heard(x[0..n]);
+        at += n;
+    }
 }
 
 fn begin(bytes: []const u8) void {
@@ -62,6 +82,11 @@ fn begin(bytes: []const u8) void {
     msg(void, config, "setHeight:", .{@as(usize, @intFromFloat(@max(16, r.h * s * fit)))});
     msg(void, config, "setPixelFormat:", .{@as(u32, 0x42475241)});
     msg(void, config, "setMinimumFrameInterval:", .{Time{ .value = 1, .scale = 20 }});
+    // Without what we play ourselves, or everybody would hear themselves come back.
+    msg(void, config, "setCapturesAudio:", .{true});
+    msg(void, config, "setExcludesCurrentProcessAudio:", .{true});
+    msg(void, config, "setSampleRate:", .{@as(isize, 48_000)});
+    msg(void, config, "setChannelCount:", .{@as(isize, 1)});
     // The person picked something else while sharing.
     if (stream != null) {
         msg(void, stream, "updateContentFilter:completionHandler:", .{ filter, @as(id, null) });
@@ -71,6 +96,7 @@ fn begin(bytes: []const u8) void {
     if (queue == null) queue = dispatch_queue_create("app.quikk.screen", null);
     stream = msg(id, msg(id, objc.class("SCStream"), "alloc", .{}), "initWithFilter:configuration:delegate:", .{ filter, config, watcher });
     if (stream == null or !msg(bool, stream, "addStreamOutput:type:sampleHandlerQueue:error:", .{ watcher, @as(isize, 0), queue, @as(id, null) })) return sink.ended(.failed);
+    _ = msg(bool, stream, "addStreamOutput:type:sampleHandlerQueue:error:", .{ watcher, @as(isize, 1), queue, @as(id, null) });
     msg(void, stream, "startCaptureWithCompletionHandler:", .{@as(id, null)});
 }
 

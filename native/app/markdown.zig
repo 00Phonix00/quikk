@@ -10,7 +10,8 @@ pub const Run = struct {
     italic: bool = false,
     strike: bool = false,
 };
-pub const Block = struct { kind: enum { text, quote, code }, runs: []const Run = &.{}, text: []const u8 = "", lang: ?*const syntax.Lang = null };
+/// `raw` is what was typed, with its tabs, for copying.
+pub const Block = struct { kind: enum { text, quote, code }, runs: []const Run = &.{}, text: []const u8 = "", raw: []const u8 = "", lang: ?*const syntax.Lang = null };
 
 fn isWord(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
@@ -116,8 +117,9 @@ pub fn parse(a: Allocator, source: []const u8) Allocator.Error![]Block {
             if (word or lang != null) code = code[n + 1 ..];
         }
         // Fonts have no picture for a tab.
-        const spaced = try std.mem.replaceOwned(u8, a, std.mem.trimEnd(u8, code, "\n"), "\t", "    ");
-        try out.append(a, .{ .kind = .code, .text = spaced, .lang = lang });
+        const raw = std.mem.trimEnd(u8, code, "\n");
+        const spaced = try std.mem.replaceOwned(u8, a, raw, "\t", "    ");
+        try out.append(a, .{ .kind = .code, .text = spaced, .raw = raw, .lang = lang });
         rest = rest[end + 3 ..];
     }
     try lines(a, rest, &out);

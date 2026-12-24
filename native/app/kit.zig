@@ -169,6 +169,26 @@ pub fn radio(u: *Ui, key: u64, label: []const u8, x: f32, y: f32, on: bool, clic
     return w;
 }
 
+/// Something between 0 and 1 to drag. Returns where it was dragged to.
+pub fn slider(u: *Ui, key: u64, name: []const u8, r: Rect, value: f32) ?f32 {
+    const b = u.button(key, name, r);
+    const mid = r.y + r.h / 2;
+    const knob = 7;
+    const long = r.w - 2 * knob;
+    var now = std.math.clamp(value, 0, 1);
+    var out: ?f32 = null;
+    if (u.active == key and (u.down or u.released)) out = std.math.clamp((u.mx - r.x - knob) / long, 0, 1);
+    if (u.focus == key and u.ring) {
+        if (u.is("moveLeft:")) out = @max(0, now - 0.05);
+        if (u.is("moveRight:")) out = @min(1, now + 0.05);
+    }
+    if (out) |x| now = x;
+    u.c.round(.{ .x = r.x, .y = mid - 2, .w = r.w, .h = 4 }, 2, activeColor());
+    u.c.round(.{ .x = r.x, .y = mid - 2, .w = knob + long * now, .h = 4 }, 2, c.accent);
+    u.c.round(.{ .x = r.x + long * now, .y = mid - knob, .w = 2 * knob, .h = 2 * knob }, knob, if (b.hover or u.active == key) c.text else c.accent_text);
+    return out;
+}
+
 /// A round number, right-aligned to `right`. Returns its width.
 pub fn count(u: *Ui, n: usize, right: f32, y: f32, around: ?Color) f32 {
     var b: [8]u8 = undefined;

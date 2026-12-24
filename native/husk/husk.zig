@@ -9,8 +9,14 @@ pub const testing = options.testing;
 pub const canvas = @import("canvas.zig");
 pub const ui = @import("ui.zig");
 pub const capture = @import("capture.zig");
+pub const camera = @import("camera.zig");
+pub const playback = @import("playback.zig");
 pub const secrets = @import("secrets.zig");
 pub const owner = @import("owner.zig");
+pub const held = @import("held.zig");
+const taken = @import("taken.zig");
+pub const Image = taken.Image;
+pub const Taken = taken.Taken;
 const system = if (builtin.os.tag == .macos and !options.portable) @import("mac.zig") else @import("desk.zig");
 
 pub const Options = struct {
@@ -21,6 +27,8 @@ pub const Options = struct {
     min_height: f64 = 480,
     /// Describes everything on screen. Runs on the main thread.
     draw: *const fn (*ui.Ui) void,
+    /// Gets files and pictures that are dropped on the window or pasted.
+    take: ?*const fn (Taken) void = null,
 };
 
 pub const run = system.run;
@@ -31,8 +39,11 @@ pub const copy = system.copy;
 pub const play = system.play;
 pub const focused = system.focused;
 pub const openLink = system.openLink;
+pub const notify = system.notify;
 pub const pickPicture = system.pickPicture;
 pub const pickFile = system.pickFile;
+/// Reads a picture and shrinks it to fit in a square. Null when it isn't one.
+pub const readImage = system.readImage;
 pub const saveFile = system.saveFile;
 /// Fills the screen where the system layer can, which is Wayland for now.
 pub const fullscreen = system.fullscreen;

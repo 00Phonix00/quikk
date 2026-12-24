@@ -41,7 +41,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "options", .module = options_module }, .{ .name = "core", .module = core } },
     });
     const mac = target.result.os.tag == .macos;
-    if (mac) for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo", "Security", "LocalAuthentication" }) |f| husk.linkFramework(f, .{});
+    if (mac) for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "CoreAudio", "CoreFoundation", "UserNotifications", "ImageIO", "ScreenCaptureKit", "AVFoundation", "CoreMedia", "CoreVideo", "Security", "LocalAuthentication" }) |f| husk.linkFramework(f, .{});
     if (mac) husk.linkSystemLibrary("objc", .{});
     // Zig only looks for these by itself when it builds for exactly this Mac.
     if (mac and !target.query.isNativeOs()) {
@@ -102,7 +102,9 @@ fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
         }) });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
-    for ([_][]const u8{ "path", "canvas", "truetype", "emoji" }) |name| {
+    for ([_][]const u8{ "path", "canvas", "truetype", "emoji", "notify", "taken" }) |name| {
+        // On Windows this one needs the window.
+        if (std.mem.eql(u8, name, "notify") and target.result.os.tag != .linux) continue;
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/husk/{s}.zig", .{name})),
             .target = target,
@@ -119,7 +121,7 @@ fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
             .link_libc = true,
             .imports = &.{.{ .name = "core", .module = core }},
         }) });
-        if (std.mem.eql(u8, name, "sound") and target.result.os.tag == .macos) t.root_module.linkFramework("AudioToolbox", .{});
+        if (std.mem.eql(u8, name, "sound") and target.result.os.tag == .macos) for ([_][]const u8{ "AudioToolbox", "CoreAudio", "CoreFoundation" }) |f| t.root_module.linkFramework(f, .{});
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 }

@@ -2,6 +2,7 @@
 const std = @import("std");
 const ui = @import("ui.zig");
 const desk = @import("desk.zig");
+const taken = @import("taken.zig");
 const gpa = std.heap.c_allocator;
 const Handle = ?*anyopaque;
 const Text = [*:0]const u16;
@@ -44,6 +45,8 @@ extern "user32" fn SetCapture(w: Handle) callconv(.winapi) Handle;
 extern "user32" fn ReleaseCapture() callconv(.winapi) c_int;
 extern "user32" fn TrackMouseEvent(t: *Track) callconv(.winapi) c_int;
 extern "user32" fn GetKeyState(k: i32) callconv(.winapi) i16;
+extern "user32" fn IsIconic(w: Handle) callconv(.winapi) c_int;
+extern "user32" fn SetForegroundWindow(w: Handle) callconv(.winapi) c_int;
 extern "user32" fn GetForegroundWindow() callconv(.winapi) Handle;
 extern "user32" fn OpenClipboard(w: Handle) callconv(.winapi) c_int;
 extern "user32" fn CloseClipboard() callconv(.winapi) c_int;
@@ -72,7 +75,9 @@ extern "imm32" fn ImmSetCompositionWindow(c: Handle, f: *const Composition) call
 pub const Open = struct { title: []const u8, w: f64, h: f64, min_w: f64, min_h: f64 };
 const style = 0x00cf0000;
 const wake_up = 0x8000;
-var window: Handle = null;
+pub const note_clicked = 0x8001;
+pub var window: Handle = null;
+pub var icon: Handle = null;
 var least: Point = .{ .x = 0, .y = 0 };
 var cursors: [3]Handle = undefined;
 var cursor_now: usize = 0;
@@ -88,7 +93,7 @@ pub fn open(o: Open) !void {
     _ = SetProcessDpiAwarenessContext(-4);
     const self = GetModuleHandleW(null);
     for (&cursors, [_]usize{ 32512, 32649, 32513 }) |*c, name| c.* = LoadCursorW(null, name);
-    const icon = LoadIconW(self, 1) orelse LoadIconW(null, 32512);
+    icon = LoadIconW(self, 1) orelse LoadIconW(null, 32512);
     if (RegisterClassExW(&.{ .call = &call, .instance = self, .icon = icon, .cursor = null, .name = L("Quikk"), .small = icon }) == 0) return error.NoWindow;
     const dpi = GetDpiForSystem();
     const s = @as(f64, @floatFromInt(dpi)) / 96;
@@ -98,6 +103,7 @@ pub fn open(o: Open) !void {
     const title = try std.unicode.utf8ToUtf16LeAllocZ(gpa, o.title);
     const anywhere: i32 = std.math.minInt(i32);
     window = CreateWindowExW(0, L("Quikk"), title, style, anywhere, 0, r.r - r.l, r.b - r.t, null, null, self, null) orelse return error.NoWindow;
+    DragAcceptFiles(window, 1);
     theme(false, .{ .r = 10, .g = 10, .b = 12 });
     size();
     _ = ShowWindow(window, 5);
@@ -141,7 +147,14 @@ fn high(l: isize) f32 {
 
 fn call(w: Handle, m: u32, a: usize, b: isize) callconv(.winapi) isize {
     switch (m) {
-        0x2 => PostQuitMessage(0),
+        0x2 => {
+            @import("notify.zig").end();
+            PostQuitMessage(0);
+        },
+        note_clicked => if (b & 0xffff == 0x405 or b & 0xffff == 0x202) {
+            _ = ShowWindow(w, if (IsIconic(w) != 0) 9 else 5);
+            _ = SetForegroundWindow(w);
+        },
         0x5 => if (window != null) size(),
         0x6 => desk.redraw(),
         0xf => {
@@ -161,6 +174,14 @@ fn call(w: Handle, m: u32, a: usize, b: isize) callconv(.winapi) isize {
             var r: Rect = .{ .l = 0, .t = 0, .r = @round(@as(f64, @floatFromInt(least.x)) * by), .b = @round(@as(f64, @floatFromInt(least.y)) * by) };
             _ = AdjustWindowRectExForDpi(&r, style, 0, 0, dpi);
             i.least = .{ .x = r.r - r.l, .y = r.b - r.t };
+            return 0;
+        },
+        0x233 => {
+            const h: Handle = @ptrFromInt(a);
+            const files = filesIn(h);
+            DragFinish(h);
+            _ = SetForegroundWindow(w);
+            _ = hand(files);
             return 0;
         },
         0x231 => elsewhere = true,
@@ -370,14 +391,12 @@ extern "gdiplus" fn GdipDisposeImage(i: Handle) callconv(.winapi) c_int;
 extern "gdiplus" fn GdipDeleteGraphics(g: Handle) callconv(.winapi) c_int;
 var token: usize = 0;
 
-/// Puts the middle of a picture over what is in `out`.
-pub fn readPicture(path: []const u8, side: usize, out: []u32) bool {
-    if (token == 0 and GdiplusStartup(&token, &.{}, null) != 0) return false;
-    const wide = std.unicode.utf8ToUtf16LeAllocZ(gpa, path) catch return false;
+fn load(path: []const u8) ?Handle {
+    if (token == 0 and GdiplusStartup(&token, &.{}, null) != 0) return null;
+    const wide = std.unicode.utf8ToUtf16LeAllocZ(gpa, path) catch return null;
     defer gpa.free(wide);
     var from: Handle = null;
-    if (GdipCreateBitmapFromFile(wide, &from) != 0) return false;
-    defer _ = GdipDisposeImage(from);
+    if (GdipCreateBitmapFromFile(wide, &from) != 0) return null;
     // Phones write down how they were held.
     var len: u32 = 0;
     var room: [128]u8 align(8) = undefined;
@@ -388,21 +407,90 @@ pub fn readPicture(path: []const u8, side: usize, out: []u32) bool {
             _ = GdipImageRotateFlip(from, turns[v.*]);
         };
     }
+    return from;
+}
+fn sizeOf(i: Handle) ?[2]u32 {
     var w: u32 = 0;
     var h: u32 = 0;
-    _ = GdipGetImageWidth(from, &w);
-    _ = GdipGetImageHeight(from, &h);
-    if (w == 0 or h == 0) return false;
-    const n: i32 = @intCast(side);
+    _ = GdipGetImageWidth(i, &w);
+    _ = GdipGetImageHeight(i, &h);
+    return if (w == 0 or h == 0) null else .{ w, h };
+}
+fn shrunk(from: Handle, most: usize) ?taken.Image {
+    const full = sizeOf(from) orelse return null;
+    const w, const h = taken.fit(full[0], full[1], most);
+    const out = taken.Image.init(w, h) orelse return null;
+    if (paint(from, out.px, @intCast(w), @intCast(h), 0, 0, @intCast(w), @intCast(h))) return out;
+    out.deinit();
+    return null;
+}
+pub fn readImage(path: []const u8, most: usize) ?taken.Image {
+    const from = load(path) orelse return null;
+    defer _ = GdipDisposeImage(from);
+    return shrunk(from, most);
+}
+/// Draws all of a picture into a part of `out`, over what is there.
+fn paint(from: Handle, out: []u32, w: i32, h: i32, x: i32, y: i32, sw: i32, sh: i32) bool {
     var to: Handle = null;
-    if (GdipCreateBitmapFromScan0(n, n, n * 4, 0x26200a, out.ptr, &to) != 0) return false;
+    if (GdipCreateBitmapFromScan0(w, h, w * 4, 0x26200a, out.ptr, &to) != 0) return false;
     defer _ = GdipDisposeImage(to);
     var g: Handle = null;
     if (GdipGetImageGraphicsContext(to, &g) != 0) return false;
     defer _ = GdipDeleteGraphics(g);
     _ = GdipSetInterpolationMode(g, 7);
+    return GdipDrawImageRectI(g, from, x, y, sw, sh) == 0;
+}
+
+// ---------------------------------------------------------------- files from elsewhere
+
+extern "user32" fn IsClipboardFormatAvailable(kind: u32) callconv(.winapi) c_int;
+extern "shell32" fn DragAcceptFiles(w: Handle, on: c_int) callconv(.winapi) void;
+extern "shell32" fn DragQueryFileW(h: Handle, i: u32, out: ?[*]u16, len: u32) callconv(.winapi) u32;
+extern "shell32" fn DragFinish(h: Handle) callconv(.winapi) void;
+extern "gdiplus" fn GdipCreateBitmapFromHBITMAP(b: Handle, palette: Handle, out: *Handle) callconv(.winapi) c_int;
+
+/// The paths of files that were dropped or copied.
+fn filesIn(h: Handle) []const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (0..@min(20, DragQueryFileW(h, 0xffffffff, null, 0))) |i| {
+        var buf: [1024]u16 = undefined;
+        const n = DragQueryFileW(h, @intCast(i), &buf, buf.len);
+        out.append(gpa, std.unicode.utf16LeToUtf8Alloc(gpa, buf[0..n]) catch continue) catch break;
+    }
+    return out.toOwnedSlice(gpa) catch &.{};
+}
+fn hand(files: []const []const u8) bool {
+    defer gpa.free(files);
+    for (files) |f| {
+        desk.tookFile(f);
+        gpa.free(f);
+    }
+    return files.len > 0;
+}
+pub fn pasteFiles() bool {
+    if (IsClipboardFormatAvailable(15) == 0 or OpenClipboard(window) == 0) return false;
+    const files = if (GetClipboardData(15)) |h| filesIn(h) else &.{};
+    _ = CloseClipboard();
+    return hand(files);
+}
+pub fn pastePicture(most: usize) ?taken.Image {
+    if (token == 0 and GdiplusStartup(&token, &.{}, null) != 0) return null;
+    if (IsClipboardFormatAvailable(2) == 0 or OpenClipboard(window) == 0) return null;
+    defer _ = CloseClipboard();
+    var from: Handle = null;
+    if (GdipCreateBitmapFromHBITMAP(GetClipboardData(2) orelse return null, null, &from) != 0) return null;
+    defer _ = GdipDisposeImage(from);
+    return shrunk(from, most);
+}
+
+/// Puts the middle of a picture over what is in `out`.
+pub fn readPicture(path: []const u8, side: usize, out: []u32) bool {
+    const from = load(path) orelse return false;
+    defer _ = GdipDisposeImage(from);
+    const w, const h = sizeOf(from) orelse return false;
+    const n: i32 = @intCast(side);
     const s = @as(f64, @floatFromInt(side)) / @as(f64, @floatFromInt(@min(w, h)));
     const sw: i32 = @round(@as(f64, @floatFromInt(w)) * s);
     const sh: i32 = @round(@as(f64, @floatFromInt(h)) * s);
-    return GdipDrawImageRectI(g, from, @divTrunc(n - sw, 2), @divTrunc(n - sh, 2), sw, sh) == 0;
+    return paint(from, out, n, n, @divTrunc(n - sw, 2), @divTrunc(n - sh, 2), sw, sh);
 }

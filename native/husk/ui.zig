@@ -214,7 +214,8 @@ pub const Ui = struct {
 
     // ---------------------------------------------------------- widgets
 
-    fn note(u: *Ui, name: []const u8, r: Rect) void {
+    /// Names something that is only looked at.
+    pub fn note(u: *Ui, name: []const u8, r: Rect) void {
         if (!u.record) return;
         const seen = r.overlap(u.c.clipRect());
         if (seen.w <= 0 or seen.h <= 0) return;

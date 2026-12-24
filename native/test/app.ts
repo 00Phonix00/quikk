@@ -146,9 +146,9 @@ try {
   await until('both are in voice and hear each other', async () => (await a.has('Ben in voice, speaking')) && (await b.has('Ana in voice, speaking')))
   await picture(a, '7b-voice')
   await b.click('Mute')
-  await until('muting is heard, or rather not', async () => (await a.has('Ben in voice')) && !(await a.has('Ben in voice, speaking')))
+  await until('muting is heard, or rather not', () => a.has('Ben in voice, muted'))
   await b.click('Leave voice')
-  await until('leaving is seen', async () => !(await a.has('Ben in voice')))
+  await until('leaving is seen', async () => !(await a.has('Ben in voice, muted')) && !(await a.has('Ben in voice, speaking')))
   await a.click('Leave voice'); await b.click('Mute').catch(() => b.click('Unmute'))
   await a.click('general'); await b.click('general')
 

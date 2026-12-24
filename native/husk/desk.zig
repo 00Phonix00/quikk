@@ -6,6 +6,7 @@ const options = @import("options");
 const sys = @import("core").sys;
 const ui = @import("ui.zig");
 const Options = @import("husk.zig").Options;
+const taken = @import("taken.zig");
 const driver = @import("drive.zig").Driver(@This());
 const gpa = std.heap.c_allocator;
 
@@ -253,6 +254,16 @@ pub fn typed(text: []const u8) void {
     present();
 }
 
+const paste_side = 2048;
+/// Hands over something that was dropped or pasted.
+pub fn took(x: taken.Taken) void {
+    if (opts.take) |f| f(x) else if (x == .picture) x.picture.deinit();
+    present();
+}
+pub fn tookFile(path: []const u8) void {
+    took(.{ .file = path });
+}
+
 pub const Key = enum { left, right, up, down, home, end, backspace, delete, enter, tab, escape, a, c, k, v, x, y, z };
 /// Returns whether the key meant something, so that it is not typed as well.
 pub fn key(k: Key, shift: bool, ctrl: bool) bool {
@@ -260,9 +271,11 @@ pub fn key(k: Key, shift: bool, ctrl: bool) bool {
     const letter = @backingInt(k) >= @backingInt(Key.a);
     if (letter and !ctrl) return false;
     if (k == .v) {
+        if (!options.testing and opts.take != null and below.pasteFiles()) return true;
         const text = if (options.testing) null else below.paste();
         defer if (text) |t| gpa.free(t);
         if (text) |t| if (state.input != null) state.insert(t, null, false);
+        if (!options.testing and opts.take != null and (text == null or text.?.len == 0)) if (below.pastePicture(paste_side)) |i| took(.{ .picture = i });
         present();
         return true;
     }
@@ -342,6 +355,11 @@ pub fn play(name: []const u8, wav: []const u8, volume: f32) void {
     }
     below.play(own);
 }
+/// Tells the person about something while they look elsewhere.
+pub fn notify(title: []const u8, body: []const u8) void {
+    if (options.testing) return driver.noticed.append(gpa, std.fmt.allocPrint(gpa, "{s}: {s}", .{ title, body }) catch return) catch {};
+    @import("notify.zig").show(title, body);
+}
 /// Whether the person is using this window right now.
 pub fn focused() bool {
     return if (options.testing) driver.focused else below.focused();
@@ -368,6 +386,9 @@ pub fn pickPicture(comptime side: usize) error{Unreadable}!?[]const u32 {
     @memset(out, 0xff1b1b20);
     if (!below.readPicture(path, side, out)) return error.Unreadable;
     return out;
+}
+pub fn readImage(path: []const u8, most: usize) ?taken.Image {
+    return below.readImage(path, most);
 }
 pub fn fullscreen(on: bool) void {
     if (!options.testing) below.fullscreen(on);

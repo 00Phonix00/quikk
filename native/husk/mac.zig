@@ -4,6 +4,7 @@ const options = @import("options");
 const objc = @import("objc.zig");
 const ui = @import("ui.zig");
 const Options = @import("husk.zig").Options;
+const taken = @import("taken.zig");
 const driver = @import("drive.zig").Driver(@This());
 const texts = @import("text.zig");
 const gpa = std.heap.c_allocator;
@@ -228,6 +229,11 @@ pub fn focused() bool {
     if (options.testing) return driver.focused;
     return msg(bool, msg(id, objc.class("NSApplication"), "sharedApplication", .{}), "isActive", .{});
 }
+/// Tells the person about something while they look elsewhere.
+pub fn notify(title: []const u8, body: []const u8) void {
+    if (options.testing) return driver.noticed.append(gpa, std.fmt.allocPrint(gpa, "{s}: {s}", .{ title, body }) catch return) catch {};
+    @import("notify.zig").show(title, body);
+}
 /// Opens a web link in the person's browser.
 pub fn openLink(link: []const u8) void {
     if (!std.mem.startsWith(u8, link, "https://") and !std.mem.startsWith(u8, link, "http://")) return;
@@ -269,12 +275,7 @@ pub fn pickPicture(comptime side: usize) error{Unreadable}!?[]const u32 {
     };
     const source = CGImageSourceCreateWithURL(url, null) orelse return error.Unreadable;
     defer CFRelease(source);
-    const how = msg(id, objc.class("NSMutableDictionary"), "dictionary", .{});
-    const yes_ = msg(id, objc.class("NSNumber"), "numberWithBool:", .{true});
-    msg(void, how, "setObject:forKey:", .{ yes_, kCGImageSourceCreateThumbnailFromImageAlways });
-    msg(void, how, "setObject:forKey:", .{ yes_, kCGImageSourceCreateThumbnailWithTransform });
-    msg(void, how, "setObject:forKey:", .{ msg(id, objc.class("NSNumber"), "numberWithInt:", .{@as(c_int, side * 8)}), kCGImageSourceThumbnailMaxPixelSize });
-    const image = CGImageSourceCreateThumbnailAtIndex(source, 0, how) orelse return error.Unreadable;
+    const image = thumbnail(source, side * 8) orelse return error.Unreadable;
     defer CFRelease(image);
     const w: f64 = @floatFromInt(CGImageGetWidth(image));
     const h: f64 = @floatFromInt(CGImageGetHeight(image));
@@ -394,8 +395,71 @@ extern "c" fn sel_getName(s: SEL) [*:0]const u8;
 fn menuCommand(_: id, sel: SEL, _: id) callconv(.c) void {
     command(std.mem.span(sel_getName(sel)));
 }
+/// Hands over something that was dropped or pasted.
+pub fn took(x: taken.Taken) void {
+    if (opts.take) |f| f(x) else if (x == .picture) x.picture.deinit();
+    present();
+}
+pub fn tookFile(path: []const u8) void {
+    took(.{ .file = path });
+}
+fn filesOn(board: id) bool {
+    if (opts.take == null) return false;
+    const only = msg(id, objc.class("NSDictionary"), "dictionaryWithObject:forKey:", .{ msg(id, objc.class("NSNumber"), "numberWithBool:", .{true}), str("NSPasteboardURLReadingFileURLsOnlyKey") });
+    const urls = msg(id, board, "readObjectsForClasses:options:", .{ msg(id, objc.class("NSArray"), "arrayWithObject:", .{objc.class("NSURL")}), only });
+    const n = if (urls == null) 0 else msg(usize, urls, "count", .{});
+    for (0..n) |i| tookFile(objc.text(msg(id, msg(id, urls, "objectAtIndex:", .{i}), "path", .{})));
+    return n > 0;
+}
+fn dragEntered(_: id, _: SEL, _: id) callconv(.c) usize {
+    // A copy.
+    return 1;
+}
+fn dropped(_: id, _: SEL, info: id) callconv(.c) bool {
+    return filesOn(msg(id, info, "draggingPasteboard", .{}));
+}
+extern "c" fn CGImageSourceCreateWithData(data: id, how: id) id;
+fn shrunk(source: id, most: usize) ?taken.Image {
+    const image = thumbnail(source, most) orelse return null;
+    defer CFRelease(image);
+    // It never comes out larger than it was.
+    const w = CGImageGetWidth(image);
+    const h = CGImageGetHeight(image);
+    if (w == 0 or h == 0) return null;
+    const out = taken.Image.init(w, h) orelse return null;
+    const space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    defer CFRelease(space);
+    const ctx = CGBitmapContextCreate(out.px.ptr, w, h, 8, w * 4, space, 2 | 2 << 12) orelse {
+        out.deinit();
+        return null;
+    };
+    defer CFRelease(ctx);
+    CGContextDrawImage(ctx, .{ .x = 0, .y = 0, .w = @floatFromInt(w), .h = @floatFromInt(h) }, image);
+    return out;
+}
+pub fn readImage(path: []const u8, most: usize) ?taken.Image {
+    const pool = objc.objc_autoreleasePoolPush();
+    defer objc.objc_autoreleasePoolPop(pool);
+    const source = CGImageSourceCreateWithURL(msg(id, objc.class("NSURL"), "fileURLWithPath:", .{str(path)}), null) orelse return null;
+    defer CFRelease(source);
+    return shrunk(source, most);
+}
+fn thumbnail(source: id, most: usize) ?*anyopaque {
+    const how = msg(id, objc.class("NSMutableDictionary"), "dictionary", .{});
+    const yes_ = msg(id, objc.class("NSNumber"), "numberWithBool:", .{true});
+    msg(void, how, "setObject:forKey:", .{ yes_, kCGImageSourceCreateThumbnailFromImageAlways });
+    msg(void, how, "setObject:forKey:", .{ yes_, kCGImageSourceCreateThumbnailWithTransform });
+    msg(void, how, "setObject:forKey:", .{ msg(id, objc.class("NSNumber"), "numberWithInt:", .{@as(c_int, @intCast(most))}), kCGImageSourceThumbnailMaxPixelSize });
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, how);
+}
 fn paste(_: id, _: SEL, _: id) callconv(.c) void {
     const board = msg(id, objc.class("NSPasteboard"), "generalPasteboard", .{});
+    if (filesOn(board)) return;
+    if (opts.take != null and msg(id, board, "stringForType:", .{str("public.utf8-plain-text")}) == null) for ([_][]const u8{ "public.png", "public.tiff" }) |kind| {
+        const source = CGImageSourceCreateWithData(msg(id, board, "dataForType:", .{str(kind)}) orelse continue, null) orelse continue;
+        defer CFRelease(source);
+        return took(.{ .picture = shrunk(source, 2048) orelse continue });
+    };
     state.insert(objc.text(msg(id, board, "stringForType:", .{str("public.utf8-plain-text")})), null, false);
     present();
 }
@@ -563,8 +627,11 @@ pub fn run(o: Options) !void {
         .{ .sel = "selectAll:", .imp = @ptrCast(&menuCommand), .types = menu_types },
         .{ .sel = "findChat:", .imp = @ptrCast(&menuCommand), .types = menu_types },
         .{ .sel = "paste:", .imp = @ptrCast(&paste), .types = menu_types },
+        .{ .sel = "draggingEntered:", .imp = @ptrCast(&dragEntered), .types = "Q@:@" },
+        .{ .sel = "performDragOperation:", .imp = @ptrCast(&dropped), .types = "B@:@" },
     });
     view = msg(id, msg(id, class, "alloc", .{}), "initWithFrame:", .{rect});
+    msg(void, view, "registerForDraggedTypes:", .{msg(id, objc.class("NSArray"), "arrayWithObject:", .{str("public.file-url")})});
     layer = msg(id, objc.class("CALayer"), "layer", .{});
     msg(void, layer, "setContentsGravity:", .{str("topLeft")});
     msg(void, view, "setLayer:", .{layer});

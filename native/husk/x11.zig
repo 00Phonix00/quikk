@@ -17,6 +17,7 @@ const Event = extern union {
     client: extern struct { type: c_int, serial: c_ulong, sent: c_int, display: ?*anyopaque, window: Id, kind: Id, format: c_int, data: [5]c_long },
     ask: extern struct { type: c_int, serial: c_ulong, sent: c_int, display: ?*anyopaque, owner: Id, requestor: Id, selection: Id, target: Id, property: Id, time: c_ulong },
     answer: extern struct { type: c_int, serial: c_ulong, sent: c_int, display: ?*anyopaque, requestor: Id, selection: Id, target: Id, property: Id, time: c_ulong },
+    changed: extern struct { type: c_int, serial: c_ulong, sent: c_int, display: ?*anyopaque, window: Id, atom: Id, time: c_ulong, state: c_int },
     room: [24]c_long,
 };
 const Hints = extern struct { flags: c_long = 16, a: [4]c_int = @splat(0), min_w: c_int, min_h: c_int, b: [10]c_int = @splat(0) };
@@ -41,6 +42,7 @@ pub const X = struct {
     XSetWMProtocols: *const fn (Display, Id, *const Id, c_int) callconv(.c) c_int,
     XInternAtom: *const fn (Display, [*:0]const u8, c_int) callconv(.c) Id,
     XChangeProperty: *const fn (Display, Id, Id, Id, c_int, c_int, *const anyopaque, c_int) callconv(.c) c_int,
+    XDeleteProperty: *const fn (Display, Id, Id) callconv(.c) c_int,
     XSelectInput: *const fn (Display, Id, c_long) callconv(.c) c_int,
     XMapWindow: *const fn (Display, Id) callconv(.c) c_int,
     XPending: *const fn (Display) callconv(.c) c_int,
@@ -81,7 +83,7 @@ var bell: linux.Bell = undefined;
 var scale: f32 = 1;
 var depth: c_int = 24;
 var visual: ?*anyopaque = null;
-var atoms: struct { protocols: Id, delete: Id, clipboard: Id, utf8: Id, targets: Id, property: Id } = undefined;
+var atoms: struct { protocols: Id, delete: Id, clipboard: Id, utf8: Id, targets: Id, property: Id, files: Id, png: Id, parts: Id, enter: Id, position: Id, status: Id, leave: Id, drop: Id, finished: Id, dragged: Id, copying: Id } = undefined;
 var cursors: [3]Id = @splat(0);
 var cursor_now: ui.Cursor = .arrow;
 var copied: []const u8 = "";
@@ -105,11 +107,13 @@ pub fn open(o: linux.Open) !void {
     _ = x.XStoreName(d, win, title);
     _ = x.XSetClassHint(d, win, &.{});
     x.XSetWMNormalHints(d, win, &.{ .min_w = @round(o.min_w * scale), .min_h = @round(o.min_h * scale) });
-    atoms = .{ .protocols = atom("WM_PROTOCOLS"), .delete = atom("WM_DELETE_WINDOW"), .clipboard = atom("CLIPBOARD"), .utf8 = atom("UTF8_STRING"), .targets = atom("TARGETS"), .property = atom("QUIKK_PASTE") };
+    atoms = .{ .protocols = atom("WM_PROTOCOLS"), .delete = atom("WM_DELETE_WINDOW"), .clipboard = atom("CLIPBOARD"), .utf8 = atom("UTF8_STRING"), .targets = atom("TARGETS"), .property = atom("QUIKK_PASTE"), .files = atom("text/uri-list"), .png = atom("image/png"), .parts = atom("INCR"), .enter = atom("XdndEnter"), .position = atom("XdndPosition"), .status = atom("XdndStatus"), .leave = atom("XdndLeave"), .drop = atom("XdndDrop"), .finished = atom("XdndFinished"), .dragged = atom("XdndSelection"), .copying = atom("XdndActionCopy") };
+    // The version of dropping things that we know.
+    _ = x.XChangeProperty(d, win, atom("XdndAware"), 4, 32, 0, &@as(c_ulong, 5), 1);
     _ = x.XSetWMProtocols(d, win, &atoms.delete, 1);
     _ = x.XChangeProperty(d, win, atom("_GTK_THEME_VARIANT"), atoms.utf8, 8, 0, "dark", 4);
     // Keys, buttons, coming, leaving, moving, showing, sizes and focus.
-    _ = x.XSelectInput(d, win, 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000);
+    _ = x.XSelectInput(d, win, 1 | 2 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x8000 | 0x20000 | 0x200000 | 0x400000);
     gc = x.XCreateGC(d, win, 0, null);
     for (&cursors, [_]c_uint{ 68, 60, 152 }) |*c, shape| c.* = x.XCreateFontCursor(d, shape);
     _ = setlocale(0, "");
@@ -121,6 +125,14 @@ pub fn open(o: linux.Open) !void {
     _ = x.XMapWindow(d, win);
     _ = x.XFlush(d);
     desk.resized(w, h, scale);
+}
+/// What other programs call our window, so that their dialogs open in front of it.
+pub fn nameForOthers() [:0]const u8 {
+    if (win == 0) return "";
+    const own = struct {
+        var text: [32]u8 = undefined;
+    };
+    return std.fmt.bufPrintSentinel(&own.text, "x11:{x}", .{win}, 0) catch "";
 }
 fn atom(name: [*:0]const u8) Id {
     return x.XInternAtom(d, name, 0);
@@ -178,7 +190,10 @@ fn handle(e: *Event) bool {
         12 => desk.redraw(),
         22 => desk.resized(@intCast(@max(1, e.size.w)), @intCast(@max(1, e.size.h)), scale),
         30 => give(e),
-        33 => return !(e.client.kind == atoms.protocols and e.client.data[0] == @as(c_long, @bitCast(atoms.delete))),
+        33 => {
+            dragging(e);
+            return !(e.client.kind == atoms.protocols and e.client.data[0] == @as(c_long, @bitCast(atoms.delete)));
+        },
         else => {},
     }
     return true;
@@ -239,20 +254,94 @@ pub fn paste() ?[]u8 {
     const owner = x.XGetSelectionOwner(d, atoms.clipboard);
     if (owner == 0) return null;
     if (owner == win) return gpa.dupe(u8, copied) catch null;
-    _ = x.XConvertSelection(d, atoms.clipboard, atoms.utf8, atoms.property, win, 0);
+    return convert(atoms.clipboard, atoms.utf8, 0);
+}
+pub fn pasteAs(what: linux.Other) ?[]u8 {
+    const owner = x.XGetSelectionOwner(d, atoms.clipboard);
+    if (owner == 0 or owner == win) return null;
+    return convert(atoms.clipboard, if (what == .files) atoms.files else atoms.png, 0);
+}
+/// Asks another program for something, in one of its forms.
+fn convert(selection: Id, form: Id, time: c_ulong) ?[]u8 {
+    _ = x.XDeleteProperty(d, win, atoms.property);
+    _ = x.XConvertSelection(d, selection, form, atoms.property, win, time);
     var e: Event = undefined;
-    for (0..100) |_| {
+    for (0..200) |_| {
         if (x.XCheckTypedWindowEvent(d, win, 31, &e) != 0) break;
         sys.sleepMs(5);
     } else return null;
     if (e.answer.property == 0) return null;
-    var kind: Id = 0;
-    var format: c_int = 0;
-    var n: c_ulong = 0;
-    var rest: c_ulong = 0;
-    var data: ?[*]const u8 = null;
-    if (x.XGetWindowProperty(d, win, atoms.property, 0, 1 << 18, 1, 0, &kind, &format, &n, &rest, &data) != 0) return null;
-    const got = data orelse return null;
-    defer _ = x.XFree(@constCast(got));
-    return if (format == 8) gpa.dupe(u8, got[0..n]) catch null else null;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    // Forget what happened to the property so far.
+    while (x.XCheckTypedWindowEvent(d, win, 28, &e) != 0) {}
+    if (!(readProperty(&out) orelse return null)) return out.toOwnedSlice(gpa) catch null;
+    // Large things come in parts, each after we took away the one before, up to an empty one.
+    var quiet: usize = 0;
+    while (quiet < 200 and out.items.len < 64 << 20) {
+        if (x.XCheckTypedWindowEvent(d, win, 28, &e) == 0) {
+            sys.sleepMs(5);
+            quiet += 1;
+            continue;
+        }
+        if (e.changed.atom != atoms.property or e.changed.state != 0) continue;
+        quiet = 0;
+        const had = out.items.len;
+        _ = readProperty(&out) orelse return null;
+        if (out.items.len == had) return out.toOwnedSlice(gpa) catch null;
+    }
+    return null;
+}
+/// Adds what is in our property and takes it away. True when it only says that parts follow.
+fn readProperty(out: *std.ArrayList(u8)) ?bool {
+    var at: c_long = 0;
+    while (true) {
+        var kind: Id = 0;
+        var format: c_int = 0;
+        var n: c_ulong = 0;
+        var rest: c_ulong = 0;
+        var data: ?[*]const u8 = null;
+        if (x.XGetWindowProperty(d, win, atoms.property, at, 1 << 18, 1, 0, &kind, &format, &n, &rest, &data) != 0) return null;
+        const got = data orelse return null;
+        defer _ = x.XFree(@constCast(got));
+        if (kind == atoms.parts) return true;
+        if (format != 8 and n > 0) return null;
+        out.appendSlice(gpa, got[0..n]) catch return null;
+        if (rest == 0) return false;
+        at += @intCast(n / 4);
+    }
+}
+
+// ---------------------------------------------------------------- dropping files on us
+
+var drag: struct { from: Id = 0, files: bool = false } = .{};
+fn dragging(e: *const Event) void {
+    const m = e.client;
+    if (m.kind == atoms.enter) {
+        drag = .{ .from = @bitCast(m.data[0]) };
+        for (m.data[2..5]) |t| if (@as(Id, @bitCast(t)) == atoms.files) {
+            drag.files = true;
+        };
+        // More than three forms are listed elsewhere, where files are as good as always.
+        if (m.data[1] & 1 != 0) drag.files = true;
+    } else if (m.kind == atoms.position) {
+        tellSource(atoms.status, @intFromBool(drag.files), @bitCast(atoms.copying));
+    } else if (m.kind == atoms.leave) {
+        drag = .{};
+    } else if (m.kind == atoms.drop) {
+        const list = if (drag.files) convert(atoms.dragged, atoms.files, @bitCast(m.data[2])) else null;
+        tellSource(atoms.finished, @intFromBool(list != null), @bitCast(atoms.copying));
+        drag = .{};
+        const l = list orelse return;
+        defer gpa.free(l);
+        _ = @import("taken.zig").eachFile(l, desk.tookFile);
+    }
+}
+fn tellSource(kind: Id, yes: c_long, action: c_long) void {
+    var e: Event = .{ .room = @splat(0) };
+    // Where the last number goes differs between the two kinds.
+    const end = kind == atoms.finished;
+    e.client = .{ .type = 33, .serial = 0, .sent = 1, .display = d, .window = drag.from, .kind = kind, .format = 32, .data = .{ @bitCast(win), yes, if (end) action else 0, 0, if (end) 0 else action } };
+    _ = x.XSendEvent(d, drag.from, 0, 0, &e);
+    _ = x.XFlush(d);
 }

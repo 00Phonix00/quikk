@@ -4,13 +4,14 @@ const sys = @import("core").sys;
 const ui = @import("ui.zig");
 const desk = @import("desk.zig");
 const library = @import("library.zig");
+const taken = @import("taken.zig");
 const wayland = @import("wayland.zig");
 const x11 = @import("x11.zig");
 const gpa = std.heap.c_allocator;
 pub const date = @import("unix.zig").date;
 
 pub const Open = struct { title: []const u8, w: f64, h: f64, min_w: f64, min_h: f64 };
-var on_wayland = false;
+pub var on_wayland = false;
 
 pub fn open(o: Open) !void {
     if (sys.env("WAYLAND_DISPLAY") != null or sys.env("DISPLAY") == null) {
@@ -50,8 +51,33 @@ pub fn copy(text: []const u8) void {
 pub fn paste() ?[]u8 {
     return if (on_wayland) wayland.paste() else x11.paste();
 }
+/// Files that were copied in a file manager.
+pub fn pasteFiles() bool {
+    const list = (if (on_wayland) wayland.pasteAs(.files) else x11.pasteAs(.files)) orelse return false;
+    defer gpa.free(list);
+    return taken.eachFile(list, desk.tookFile);
+}
+pub fn pastePicture(most: usize) ?taken.Image {
+    const data = (if (on_wayland) wayland.pasteAs(.picture) else x11.pasteAs(.picture)) orelse return null;
+    defer gpa.free(data);
+    return unpack(data, most);
+}
+/// A picture in one of the usual formats.
+pub fn unpack(data: []const u8, most: usize) ?taken.Image {
+    const p = library.load(Pixbuf, &.{"libgdk_pixbuf-2.0.so.0"}) catch return null;
+    const l = p.gdk_pixbuf_loader_new() orelse return null;
+    defer p.g_object_unref(l);
+    const whole = p.gdk_pixbuf_loader_write(l, data.ptr, data.len, null) != 0;
+    if (p.gdk_pixbuf_loader_close(l, null) == 0 or !whole) return null;
+    return shrunk(&p, p.gdk_pixbuf_loader_get_pixbuf(l) orelse return null, most);
+}
+pub const Other = enum { files, picture };
 pub fn focused() bool {
     return if (on_wayland) wayland.has_focus else x11.has_focus;
+}
+/// How the portal knows our window. Empty when there is no way to say.
+pub fn parent() [:0]const u8 {
+    return if (on_wayland) wayland.name_for_others else x11.nameForOthers();
 }
 pub fn theme(_: bool, _: ui.Color) void {}
 
@@ -98,13 +124,15 @@ pub fn openLink(link: []const u8) void {
     }.go, .{z}) catch return gpa.free(z)).detach();
 }
 
-const backup_name = "Quikk backup.quikk";
-/// The name for a new file is ours, never something others wrote.
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, over: c_int) c_int;
+/// A name others wrote never becomes part of a command: the shell only looks it up.
 pub fn pick(what: enum { picture, any, new }, name: []const u8) ?[]const u8 {
-    std.debug.assert(name.len == 0 or std.mem.eql(u8, name, backup_name));
+    const z = gpa.dupeSentinel(u8, if (name.len > 0) name else "file", 0) catch return null;
+    defer gpa.free(z);
+    if (setenv("QUIKK_NAME", z, 1) != 0) return null;
     const f = popen(switch (what) {
         .any => "zenity --file-selection --title='Choose a file' 2>/dev/null || { [ $? = 127 ] && kdialog --getopenfilename \"$HOME\" 2>/dev/null; }",
-        .new => "zenity --file-selection --save --confirm-overwrite --filename='" ++ backup_name ++ "' 2>/dev/null || { [ $? = 127 ] && kdialog --getsavefilename \"$HOME/" ++ backup_name ++ "\" 2>/dev/null; }",
+        .new => "zenity --file-selection --save --confirm-overwrite --filename=\"$QUIKK_NAME\" 2>/dev/null || { [ $? = 127 ] && kdialog --getsavefilename \"$HOME/$QUIKK_NAME\" 2>/dev/null; }",
         .picture => "zenity --file-selection --title='Choose a picture' --file-filter='Pictures | *.png *.jpg *.jpeg *.gif *.webp *.bmp *.PNG *.JPG *.JPEG' 2>/dev/null || { [ $? = 127 ] && kdialog --getopenfilename \"$HOME\" 'image/png image/jpeg image/gif image/webp' 2>/dev/null; }",
     }, "r") orelse return null;
     var buf: [4096]u8 = undefined;
@@ -123,6 +151,10 @@ const Pixbuf = struct {
     gdk_pixbuf_get_rowstride: *const fn (*anyopaque) callconv(.c) c_int,
     gdk_pixbuf_get_n_channels: *const fn (*anyopaque) callconv(.c) c_int,
     gdk_pixbuf_get_pixels: *const fn (*anyopaque) callconv(.c) [*]const u8,
+    gdk_pixbuf_loader_new: *const fn () callconv(.c) ?*anyopaque,
+    gdk_pixbuf_loader_write: *const fn (*anyopaque, [*]const u8, usize, ?*?*anyopaque) callconv(.c) c_int,
+    gdk_pixbuf_loader_close: *const fn (*anyopaque, ?*?*anyopaque) callconv(.c) c_int,
+    gdk_pixbuf_loader_get_pixbuf: *const fn (*anyopaque) callconv(.c) ?*anyopaque,
     g_object_unref: *const fn (*anyopaque) callconv(.c) void,
 };
 /// Puts the middle of a picture over what is in `out`.
@@ -141,20 +173,42 @@ pub fn readPicture(path: []const u8, side: usize, out: []u32) bool {
     const sh: c_int = @max(@as(c_int, @intCast(side)), @as(c_int, @round(h * s)));
     const small = p.gdk_pixbuf_scale_simple(turned, sw, sh, 2) orelse return false;
     defer p.g_object_unref(small);
+    const x0 = (@as(usize, @intCast(sw)) - side) / 2;
+    const y0 = (@as(usize, @intCast(sh)) - side) / 2;
+    put(&p, small, x0, y0, out, side, side);
+    return true;
+}
+/// Draws a part of a picture over what is in `out`.
+fn put(p: *const Pixbuf, small: *anyopaque, x0: usize, y0: usize, out: []u32, w: usize, h: usize) void {
     const from = p.gdk_pixbuf_get_pixels(small);
     const stride: usize = @intCast(p.gdk_pixbuf_get_rowstride(small));
     const n: usize = @intCast(p.gdk_pixbuf_get_n_channels(small));
-    const x0 = (@as(usize, @intCast(sw)) - side) / 2;
-    const y0 = (@as(usize, @intCast(sh)) - side) / 2;
-    for (0..side) |y| for (0..side) |x| {
+    for (0..h) |y| for (0..w) |x| {
         const q = from[(y + y0) * stride + (x + x0) * n ..];
         const a: u32 = if (n == 4) q[3] else 255;
-        const o = &out[y * side + x];
+        const o = &out[y * w + x];
         var v: u32 = 0xff000000;
         inline for (.{ 16, 8, 0 }, 0..) |shift, i| v |= ((q[i] * a + (o.* >> shift & 255) * (255 - a)) / 255) << shift;
         o.* = v;
     };
-    return true;
+}
+fn shrunk(p: *const Pixbuf, raw: *anyopaque, most: usize) ?taken.Image {
+    const turned = p.gdk_pixbuf_apply_embedded_orientation(raw) orelse return null;
+    defer p.g_object_unref(turned);
+    const w, const h = taken.fit(@intCast(p.gdk_pixbuf_get_width(turned)), @intCast(p.gdk_pixbuf_get_height(turned)), most);
+    const small = p.gdk_pixbuf_scale_simple(turned, @intCast(w), @intCast(h), 2) orelse return null;
+    defer p.g_object_unref(small);
+    const out = taken.Image.init(w, h) orelse return null;
+    put(p, small, 0, 0, out.px, w, h);
+    return out;
+}
+pub fn readImage(path: []const u8, most: usize) ?taken.Image {
+    const p = library.load(Pixbuf, &.{"libgdk_pixbuf-2.0.so.0"}) catch return null;
+    const z = gpa.dupeSentinel(u8, path, 0) catch return null;
+    defer gpa.free(z);
+    const raw = p.gdk_pixbuf_new_from_file(z, null) orelse return null;
+    defer p.g_object_unref(raw);
+    return shrunk(&p, raw, most);
 }
 
 // ---------------------------------------------------------------- keys, whose numbers X11 and Wayland share

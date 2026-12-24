@@ -8,6 +8,7 @@ const sys = @import("core").sys;
 const capture = @import("capture.zig");
 const library = @import("library.zig");
 const x11 = @import("x11.zig");
+const linux = @import("linux.zig");
 const c = std.c;
 const gpa = std.heap.c_allocator;
 
@@ -166,7 +167,8 @@ const Portal = struct {
                 }
                 return m;
             }
-            if (p.d.dbus_connection_read_write(p.bus, 100) == 0) return error.Over;
+            if (p.d.dbus_connection_read_write(p.bus, if (stream != null) 40 else 100) == 0) return error.Over;
+            if (stream != null) catchUp();
         }
     }
 
@@ -242,7 +244,7 @@ fn portal() !void {
     chosen.done();
     var node: u32 = 0;
     {
-        var a = try p.ask("Start", &.{ .{ session[0], session[1] }, .{ 's', "" } }, &.{});
+        var a = try p.ask("Start", &.{ .{ session[0], session[1] }, .{ 's', linux.parent().ptr } }, &.{});
         defer a.done();
         var v = a.find("streams") orelse return error.NoPortal;
         var list: Iter = undefined;
@@ -277,7 +279,7 @@ const Events = extern struct {
     io: ?*anyopaque = null,
     param: ?*const fn (?*anyopaque, u32, ?[*]align(8) const u8) callconv(.c) void = null,
     add: ?*anyopaque = null,
-    remove: ?*anyopaque = null,
+    remove: ?*const fn (?*anyopaque, *Got) callconv(.c) void = null,
     process: ?*const fn (?*anyopaque) callconv(.c) void = null,
     drained: ?*anyopaque = null,
     command: ?*anyopaque = null,
@@ -288,6 +290,8 @@ const Pipewire = struct {
     pw_thread_loop_new: *const fn ([*:0]const u8, ?*anyopaque) callconv(.c) ?*anyopaque,
     pw_thread_loop_get_loop: *const fn (*anyopaque) callconv(.c) ?*anyopaque,
     pw_thread_loop_start: *const fn (*anyopaque) callconv(.c) c_int,
+    pw_thread_loop_lock: *const fn (*anyopaque) callconv(.c) void,
+    pw_thread_loop_unlock: *const fn (*anyopaque) callconv(.c) void,
     pw_thread_loop_stop: *const fn (*anyopaque) callconv(.c) void,
     pw_thread_loop_destroy: *const fn (*anyopaque) callconv(.c) void,
     pw_context_new: *const fn (?*anyopaque, ?*anyopaque, usize) callconv(.c) ?*anyopaque,
@@ -348,8 +352,11 @@ var swapped = false;
 /// Pictures that could not be read, one after another.
 var unread: u32 = 0;
 var last: i64 = 0;
+/// One that came too soon after the last. It counts if nothing newer follows, or the mouse
+/// pointer would stand still a little before where it really stopped.
+var held: ?*Got = null;
 var small: []u32 = &.{};
-const events: Events = .{ .state = changed, .param = described, .process = arrived };
+const events: Events = .{ .state = changed, .param = described, .remove = gone, .process = arrived };
 
 fn watch(l: *const Pipewire, fd: c_int, node: u32) !void {
     lib = l;
@@ -360,6 +367,7 @@ fn watch(l: *const Pipewire, fd: c_int, node: u32) !void {
     const core = l.pw_context_connect_fd(context.?, fd, null, 0) orelse return error.NoPortal;
     stream = l.pw_stream_new(core, "Quikk", l.pw_properties_new_string("media.type=Video media.category=Capture media.role=Screen")) orelse return error.NoPortal;
     hook = @splat(0);
+    held = null;
     width = 0;
     unread = 0;
     l.pw_stream_add_listener(stream.?, &hook, &events, null);
@@ -435,22 +443,45 @@ fn described(_: ?*anyopaque, id: u32, param: ?[*]align(8) const u8) callconv(.c)
 fn arrived(_: ?*anyopaque) callconv(.c) void {
     const s = stream orelse return;
     // Only the newest counts.
-    var got = lib.pw_stream_dequeue_buffer(s) orelse return;
     while (lib.pw_stream_dequeue_buffer(s)) |newer| {
-        _ = lib.pw_stream_queue_buffer(s, got);
-        got = newer;
+        // Some only say that the mouse moved, and must not push out one that has a picture.
+        if (held != null and isEmpty(newer)) {
+            _ = lib.pw_stream_queue_buffer(s, newer);
+            continue;
+        }
+        if (held) |h| _ = lib.pw_stream_queue_buffer(s, h);
+        held = newer;
     }
+    if (sys.now() - last >= 45) show(s);
+}
+fn isEmpty(got: *Got) bool {
+    if (got.buffer.count == 0) return true;
+    const d = got.buffer.list[0];
+    // Memory of the card never says how much is in it, but may say that it is nothing of use.
+    return if (d.kind == in_graphics) d.chunk.flags & 1 != 0 else d.chunk.size == 0;
+}
+/// The memory is taken back, for example when the size changes.
+fn gone(_: ?*anyopaque, got: *Got) callconv(.c) void {
+    if (held == got) held = null;
+}
+/// Shows what came too soon, once it is time.
+fn catchUp() void {
+    const l = loop orelse return;
+    lib.pw_thread_loop_lock(l);
+    defer lib.pw_thread_loop_unlock(l);
+    if (held != null and sys.now() - last >= 45) if (stream) |s| show(s);
+}
+fn show(s: *anyopaque) void {
+    const got = held orelse return;
+    held = null;
     defer _ = lib.pw_stream_queue_buffer(s, got);
-    if (got.buffer.count == 0 or width == 0 or height == 0) return;
+    if (isEmpty(got) or width == 0 or height == 0) return;
     const d = got.buffer.list[0];
     const now = sys.now();
-    if (now - last < 45) return;
     const stride: usize = @intCast(@max(0, d.chunk.stride));
     if (stride < width * 4 or stride % 4 != 0) return;
     const end = @as(usize, d.chunk.offset) + stride * height;
     if (d.kind == in_graphics) {
-        // These never say how much is in them, but may say that it is nothing of use.
-        if (d.chunk.flags & 1 != 0) return;
         const seen = Seen.open(@intCast(d.fd), end) catch {
             unread += 1;
             if (unread == 30) sink.ended(.failed);
@@ -461,8 +492,7 @@ fn arrived(_: ?*anyopaque) callconv(.c) void {
         return use(seen.bytes.ptr + d.chunk.offset, stride, now);
     }
     const px = d.data orelse return;
-    // Some only say that the mouse moved.
-    if (d.chunk.size == 0 or end > d.size) return;
+    if (end > d.size) return;
     use(px + d.chunk.offset, stride, now);
 }
 fn use(from: [*]const u8, stride: usize, now: i64) void {
@@ -534,11 +564,44 @@ fn shrink(px: [*]const u32, stride: usize, w: u32, h: u32, swap: bool) void {
 
 // ---------------------------------------------------------------- X11
 
+const Pointer = struct {
+    XFixesGetCursorImage: *const fn (*anyopaque) callconv(.c) ?*Shape,
+
+    /// The colours are multiplied with how much they cover, one to a long.
+    const Shape = extern struct {
+        x: c_short,
+        y: c_short,
+        w: c_ushort,
+        h: c_ushort,
+        hot_x: c_ushort,
+        hot_y: c_ushort,
+        serial: c_ulong,
+        px: [*]const c_ulong,
+
+        fn draw(s: *const Shape, to: [*]u32, stride: usize, w: usize, h: usize) void {
+            const left = @as(i32, s.x) - s.hot_x;
+            const top = @as(i32, s.y) - s.hot_y;
+            for (0..s.h) |y| for (0..s.w) |x| {
+                const tx = left + @as(i32, @intCast(x));
+                const ty = top + @as(i32, @intCast(y));
+                if (tx < 0 or ty < 0 or tx >= w or ty >= h) continue;
+                const from: u32 = @truncate(s.px[y * s.w + x]);
+                const rest = 255 - (from >> 24);
+                const o = &to[@as(usize, @intCast(ty)) * stride + @as(usize, @intCast(tx))];
+                var sum: u32 = 0xff000000;
+                for ([_]u5{ 0, 8, 16 }) |at| sum |= @as(u32, @min(255, (from >> at & 255) + (o.* >> at & 255) * rest / 255)) << at;
+                o.* = sum;
+            };
+        }
+    };
+};
+
 fn throughX() !void {
     const x = try library.load(x11.X, &.{"libX11.so.6"});
     const d = x.XOpenDisplay(null) orelse return error.NoDisplay;
     defer _ = x.XCloseDisplay(d);
     const screen = x.XDefaultScreen(d);
+    const pointer: ?Pointer = library.load(Pointer, &.{"libXfixes.so.3"}) catch null;
     while (on.load(.acquire)) {
         const began = sys.now();
         const w: c_uint = @intCast(x.XDisplayWidth(d, screen));
@@ -546,6 +609,10 @@ fn throughX() !void {
         const i = x.XGetImage(d, x.XDefaultRootWindow(d), 0, 0, w, h, std.math.maxInt(c_ulong), 2) orelse return error.NoPicture;
         defer _ = x.XDestroyImage(i);
         if (i.bits != 32 or i.data == null) return error.NoPicture;
+        if (pointer) |p| if (p.XFixesGetCursorImage(d)) |m| {
+            defer _ = x.XFree(m);
+            m.draw(@ptrCast(@alignCast(@constCast(i.data.?))), @as(usize, @intCast(i.stride)) / 4, w, h);
+        };
         shrink(@ptrCast(@alignCast(i.data.?)), @as(usize, @intCast(i.stride)) / 4, w, h, false);
         sys.sleepMs(@intCast(std.math.clamp(50 - (sys.now() - began), 5, 50)));
     }

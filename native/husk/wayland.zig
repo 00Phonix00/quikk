@@ -7,15 +7,19 @@ const paths = @import("path.zig");
 const desk = @import("desk.zig");
 const linux = @import("linux.zig");
 const library = @import("library.zig");
+const held_keys = @import("held.zig");
 const c = std.c;
 const gpa = std.heap.c_allocator;
 
-const Kind = enum { none, registry, compositor, shm, pool, buffer, surface, callback, seat, pointer, keyboard, wm, xdg_surface, toplevel, decorations, decoration, shapes, shape, scales, fraction, viewporter, viewport, clipboard, device, source, offer };
+const Kind = enum { none, registry, compositor, shm, pool, buffer, surface, callback, seat, pointer, keyboard, wm, xdg_surface, toplevel, decorations, decoration, shapes, shape, scales, fraction, viewporter, viewport, clipboard, device, source, offer, exporter, exported };
 /// What every object we made is. Its number is its place here.
 var objects: std.ArrayList(Kind) = .empty;
 var free_ids: std.ArrayList(u32) = .empty;
 /// Things others copied. The compositor makes these, with numbers of its own.
-const Offer = struct { id: u32, text: ?[:0]const u8 = null };
+const Offer = struct { id: u32, text: ?[:0]const u8 = null, files: bool = false, picture: bool = false };
+/// What is being dragged over us, if it is files.
+var dragged: u32 = 0;
+var clipboard_version: u32 = 1;
 var offers: std.ArrayList(Offer) = .empty;
 
 var fd: c.fd_t = -1;
@@ -49,6 +53,7 @@ var the: struct {
     pointer: u32 = 0,
     keyboard: u32 = 0,
     synced: u32 = 0,
+    exporter: u32 = 0,
 } = .{};
 var compositor_version: u32 = 0;
 
@@ -67,6 +72,8 @@ var serial: u32 = 0;
 var enter_serial: u32 = 0;
 var mouse: struct { x: f32 = 0, y: f32 = 0 } = .{};
 pub var has_focus = false;
+/// What other programs call our window, so that their dialogs open in front of it.
+pub var name_for_others: [:0]const u8 = "";
 
 // ---------------------------------------------------------------- the wire
 
@@ -198,6 +205,8 @@ fn event(object: u32, op: u16, a: *Args) void {
             const mime = a.text();
             if (o.text == null and (std.mem.eql(u8, mime, "text/plain;charset=utf-8") or std.mem.eql(u8, mime, "UTF8_STRING")))
                 o.text = if (mime[0] == 't') "text/plain;charset=utf-8" else "UTF8_STRING";
+            if (std.mem.eql(u8, mime, files_type)) o.files = true;
+            if (std.mem.eql(u8, mime, picture_type)) o.picture = true;
         };
         return;
     }
@@ -246,6 +255,9 @@ fn event(object: u32, op: u16, a: *Args) void {
             }
             tell();
         },
+        .exported => if (op == 0) {
+            name_for_others = std.fmt.allocPrintSentinel(gpa, "wayland:{s}", .{a.text()}, 0) catch "";
+        },
         .decoration => {
             system_bar = a.int() == 2;
             desk.redraw();
@@ -277,10 +289,33 @@ fn event(object: u32, op: u16, a: *Args) void {
         .keyboard => keys(op, a),
         .device => switch (op) {
             0 => offers.append(gpa, .{ .id = a.int() }) catch {},
+            1 => {
+                const at = a.int();
+                _ = a.int();
+                _ = a.int();
+                _ = a.int();
+                const id = a.int();
+                for (offers.items) |o| if (o.id == id and o.files) {
+                    dragged = id;
+                    send(id, 0, .{ at, @as([]const u8, files_type) });
+                    // Only to copy, never to move.
+                    if (clipboard_version >= 3) send(id, 4, .{ @as(u32, 1), @as(u32, 1) });
+                };
+            },
+            2 => dropOffer(),
+            4 => if (dragged != 0) {
+                const list = fetch(dragged, files_type, 1 << 20);
+                if (list != null and clipboard_version >= 3) send(dragged, 3, .{});
+                dropOffer();
+                if (list) |l| {
+                    defer gpa.free(l);
+                    _ = @import("taken.zig").eachFile(l, desk.tookFile);
+                }
+            },
             5 => {
                 the.offer = a.int();
                 var i: usize = 0;
-                while (i < offers.items.len) if (offers.items[i].id == the.offer) {
+                while (i < offers.items.len) if (offers.items[i].id == the.offer or offers.items[i].id == dragged) {
                     i += 1;
                 } else send(offers.swapRemove(i).id, 2, .{});
             },
@@ -316,13 +351,15 @@ fn found(a: *Args) void {
         .{ "wp_cursor_shape_manager_v1", Kind.shapes, "shapes", 1 },
         .{ "wp_fractional_scale_manager_v1", Kind.scales, "scales", 1 },
         .{ "wp_viewporter", Kind.viewporter, "viewporter", 1 },
-        .{ "wl_data_device_manager", Kind.clipboard, "clipboard", 1 },
+        .{ "wl_data_device_manager", Kind.clipboard, "clipboard", 3 },
+        .{ "zxdg_exporter_v2", Kind.exporter, "exporter", 1 },
     };
     inline for (known) |k| if (std.mem.eql(u8, what, k[0]) and @field(the, k[2]) == 0) {
         const id = new(k[1]);
         @field(the, k[2]) = id;
         const use: u32 = @min(version, k[3]);
         if (k[1] == .compositor) compositor_version = use;
+        if (k[1] == .clipboard) clipboard_version = use;
         send(the.registry, 0, .{ name, @as([]const u8, k[0]), use, id });
     };
 }
@@ -382,6 +419,7 @@ pub fn open(o: linux.Open) !void {
         the.device = new(.device);
         send(the.clipboard, 1, .{ the.device, the.seat });
     }
+    if (the.exporter != 0) send(the.exporter, 1, .{ new(.exported), the.surface });
     // An empty commit asks how large the window should be.
     send(the.surface, 6, .{});
     while (!configured) try sync();
@@ -651,6 +689,7 @@ fn keys(op: u16, a: *Args) void {
         },
         1, 2 => {
             has_focus = op == 1;
+            if (!has_focus) held_keys.letGo();
             repeat_at = 0;
             serial = a.int();
             desk.redraw();
@@ -660,6 +699,7 @@ fn keys(op: u16, a: *Args) void {
             _ = a.int();
             const code = a.int() + 8;
             const down = a.int() == 1;
+            held_keys.tell(code - 8, down);
             if (keyboard == null) return;
             if (!down) {
                 if (repeat_key == code) repeat_at = 0;
@@ -740,26 +780,47 @@ fn give(to: c.fd_t, text: []u8) void {
         done += @intCast(k);
     }
 }
+const files_type = "text/uri-list";
+const picture_type = "image/png";
+fn dropOffer() void {
+    for (offers.items, 0..) |o, i| if (o.id == dragged) {
+        send(offers.swapRemove(i).id, 2, .{});
+        break;
+    };
+    dragged = 0;
+}
+pub fn pasteAs(what: linux.Other) ?[]u8 {
+    if (the.source != 0) return null;
+    for (offers.items) |o| if (o.id == the.offer and (if (what == .files) o.files else o.picture))
+        return fetch(o.id, if (what == .files) files_type else picture_type, 64 << 20);
+    return null;
+}
 pub fn paste() ?[]u8 {
     // Asking ourselves would wait for ourselves.
     if (the.source != 0) return gpa.dupe(u8, copied) catch null;
     const mime = for (offers.items) |o| {
         if (o.id == the.offer) break o.text orelse return null;
     } else return null;
+    return fetch(the.offer, mime, 1 << 20);
+}
+/// What another program offers, in one of its forms.
+fn fetch(offer: u32, mime: []const u8, most: usize) ?[]u8 {
     var fds: [2]c.fd_t = undefined;
     if (c.pipe2(&fds, .{ .CLOEXEC = true, .NONBLOCK = true }) != 0) return null;
     defer _ = c.close(fds[0]);
-    sendWith(fds[1], the.offer, 1, .{@as([]const u8, mime)});
+    sendWith(fds[1], offer, 1, .{mime});
     _ = c.close(fds[1]);
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(gpa);
-    const until = sys.now() + 1000;
-    while (sys.now() < until and text.items.len < 1 << 20) {
+    // As long as something keeps coming.
+    var until = sys.now() + 1000;
+    while (sys.now() < until and text.items.len < most) {
         var p = [_]c.pollfd{.{ .fd = fds[0], .events = 1, .revents = 0 }};
         if (c.poll(&p, 1, 200) <= 0) continue;
-        var buf: [4096]u8 = undefined;
+        var buf: [32 << 10]u8 = undefined;
         const got = c.read(fds[0], &buf, buf.len);
         if (got <= 0) break;
+        until = sys.now() + 1000;
         text.appendSlice(gpa, buf[0..@intCast(got)]) catch return null;
     }
     return text.toOwnedSlice(gpa) catch null;

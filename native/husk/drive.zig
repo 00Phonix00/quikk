@@ -3,6 +3,7 @@ const std = @import("std");
 const sys = @import("core").sys;
 const ui = @import("ui.zig");
 const owner = @import("owner.zig");
+const held = @import("held.zig");
 const gpa = std.heap.c_allocator;
 
 pub fn Driver(comptime back: type) type {
@@ -10,6 +11,8 @@ pub fn Driver(comptime back: type) type {
         /// What a test would have heard.
         pub var played: std.ArrayList([]const u8) = .empty;
         pub var focused = true;
+        /// What the system would have shown.
+        pub var noticed: std.ArrayList([]const u8) = .empty;
         /// What was copied last.
         pub var copied: []const u8 = "";
         /// The file a person would choose next.
@@ -118,6 +121,13 @@ pub fn Driver(comptime back: type) type {
             } else if (eq(u8, cmd, "sounds")) {
                 defer played.clearRetainingCapacity();
                 return answer(.{ .played = played.items });
+            } else if (eq(u8, cmd, "drop")) {
+                back.tookFile(arg);
+            } else if (eq(u8, cmd, "notices")) {
+                defer noticed.clearRetainingCapacity();
+                return answer(.{ .shown = noticed.items });
+            } else if (eq(u8, cmd, "hold") or eq(u8, cmd, "letgo")) {
+                held.known[@backingInt(std.meta.stringToEnum(held.Key, arg) orelse return answer(.{ .@"error" = "no such key" }))].store(cmd[0] == 'h', .monotonic);
             } else if (eq(u8, cmd, "owner")) {
                 owner.pretend = std.meta.stringToEnum(owner.Answer, arg) orelse .no;
             } else if (eq(u8, cmd, "pick")) {

@@ -181,6 +181,7 @@ pub fn draw(u: *Ui) void {
         .delete_channel => |x| deleteChannel(u, x),
         .updates => askToUpdate(u),
         .words => confirmWords(u),
+        .picture => |f| if (app.files.viewer(u, f)) app.closeDialog(u),
         .remove => |x| remove(u, x.space, x.who, x.ban),
         .banned => |s| bannedPeople(u, s),
         .leave => |s| leave(u, s),
@@ -258,8 +259,8 @@ fn channelOf(p: app.Place) ?*models.Channel {
 }
 
 const pauses = [_]struct { u32, []const u8 }{
-    .{ 0, "Off" },    .{ 5, "5 seconds" },  .{ 10, "10 seconds" }, .{ 30, "30 seconds" },
-    .{ 60, "1 minute" }, .{ 300, "5 minutes" }, .{ 900, "15 minutes" }, .{ 3600, "1 hour" },
+    .{ 0, "Off" },         .{ 5, "5 seconds" },   .{ 10, "10 seconds" },  .{ 30, "30 seconds" },
+    .{ 60, "1 minute" },   .{ 300, "5 minutes" }, .{ 900, "15 minutes" }, .{ 3600, "1 hour" },
     .{ 21600, "6 hours" },
 };
 
@@ -747,6 +748,21 @@ fn profile(u: *Ui, r: Rect, who: app.Hash) f32 {
         y += 26.75;
     };
     if (p.bio.len > 0) y += u.paragraph(kit.body, p.bio, x, y, kit.line_height, w, kit.c.muted) + 5;
+    if (!mine) {
+        // Twice as loud as they are, at most.
+        const now = app.volumeOf(who);
+        y += 6;
+        _ = u.label(text(13, 600), "Volume in calls", x, y, 18, w - 60, kit.c.muted);
+        const shown = print("{d}%", .{now});
+        _ = u.label(text(13, 600), shown, x + w - u.t.width(text(13, 600), shown), y, 18, 60, kit.c.muted);
+        y += 20;
+        if (kit.slider(u, id(.{ "their-volume", &who }), "Their volume", .{ .x = x, .y = y, .w = w, .h = 20 }, @as(f32, @floatFromInt(now)) / 200)) |to| {
+            var percent: u16 = @round(to * 40);
+            percent *= 5;
+            app.setVolumeOf(who, percent, !u.down);
+        }
+        y += 24;
+    }
     y += 10;
     const label = if (mine) "Edit profile" else "Message";
     const more: Rect = .{ .x = x + w - kit.button_height, .y = y, .w = kit.button_height, .h = kit.button_height };
@@ -810,7 +826,9 @@ fn results(u: *Ui, r: Rect, pins: bool) f32 {
     var i = all.len;
     while (i > 0 and found.items.len < 100) {
         i -= 1;
-        const hit = if (pins) all[i].pinned else words.len > 0 and std.ascii.findIgnoreCase(all[i].text, words) != null;
+        const hit = if (pins) all[i].pinned else words.len > 0 and (std.ascii.findIgnoreCase(all[i].text, words) != null or for (all[i].files) |f| {
+            if (std.ascii.findIgnoreCase(f.name, words) != null) break true;
+        } else false);
         if (hit) found.append(app.arena(), all[i]) catch {};
     }
     if (found.items.len == 0) {
@@ -821,7 +839,7 @@ fn results(u: *Ui, r: Rect, pins: bool) f32 {
     defer lines.deinit(gpa);
     var content: f32 = 0;
     for (found.items) |m| {
-        u.wrap(kit.body, chat.preview(m.text), w - 16, &lines);
+        u.wrap(kit.body, chat.summary(m), w - 16, &lines);
         content += 16 + kit.line_height * @as(f32, @floatFromInt(1 + @min(3, lines.items.len)));
     }
     const area: Rect = .{ .x = x, .y = y, .w = w, .h = @min(content, u.h / 2) };
@@ -829,7 +847,7 @@ fn results(u: *Ui, r: Rect, pins: bool) f32 {
     var ry = y - u.scroll(key, area, content);
     var chosen: ?app.Hash = null;
     for (found.items) |m| {
-        const shown = chat.preview(m.text);
+        const shown = chat.summary(m);
         u.wrap(kit.body, shown, w - 16, &lines);
         const n = @min(3, lines.items.len);
         const h = 16 + kit.line_height * @as(f32, @floatFromInt(1 + n));

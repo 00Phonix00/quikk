@@ -26,8 +26,8 @@ export interface Event { id: string; space: string; author: string; body: string
 
 export class Peer {
   events: Event[] = []
-  sounds: { from: string; data: string; at: number }[] = []
-  pictures: { from: string; w: number; h: number; size: number; first: number }[] = []
+  sounds: { from: string; what: string; data: string; at: number }[] = []
+  pictures: { from: string; what: string; w: number; h: number; size: number; first: number }[] = []
   #child!: ChildProcess
   #replies: ((r: { ok?: unknown; error?: string }) => void)[] = []
   readonly dir: string

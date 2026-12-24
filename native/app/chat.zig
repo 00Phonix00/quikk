@@ -93,10 +93,12 @@ pub fn draw(u: *Ui, r: Rect, place: app.Place) void {
     const area: Rect = .{ .x = r.x, .y = r.y + 56, .w = r.w - side, .h = r.h - 56 };
     const buf = app.draft(place);
     const key = id(.{ "composer", place.key() });
-    const field_h = @min(u.fieldHeight(key, buf, area.w - 151, composer_options), u.h * 0.4 - 14);
-    const box_h = field_h + 28 + @as(f32, if (app.reply_to != null) 42 else 0);
+    const field_h = @min(u.fieldHeight(key, buf, area.w - 191, composer_options), u.h * 0.4 - 14);
+    const box_h = field_h + 28 + @as(f32, if (app.reply_to != null) 42 else 0) + app.files.trayHeight(place);
     list(u, .{ .x = area.x, .y = area.y, .w = area.w, .h = area.h - box_h - 22 }, title, peer);
     composer(u, .{ .x = area.x + 16, .y = area.bottom() - box_h - 18, .w = area.w - 32, .h = box_h }, key, buf, field_h, title, peer != null);
+    const note = app.typingNote();
+    if (note.len > 0) _ = u.label(text(12, 500), note, area.x + 33, area.bottom() - 18, 18, area.w - 66, kit.c.muted);
 }
 
 // ---------------------------------------------------------------- messages
@@ -376,6 +378,23 @@ fn code(u: *Ui, s: kit.Style, source: []const u8, lang: ?*const syntax.Lang, lin
     }
 }
 
+var code_copied: struct { key: u64 = 0, at: i64 = -9999 } = .{};
+/// Shows up in the corner of a block of code under the mouse.
+fn copyCode(u: *Ui, box: Rect, b: markdown.Block, nth: usize) void {
+    const m = lines_of orelse return;
+    const key = id(.{ "copy-code", &m.id, nth });
+    const done = code_copied.key == key and u.now - code_copied.at < 1500;
+    if (!u.over(box) and !done and !u.record) return;
+    const r: Rect = .{ .x = box.right() - 36, .y = box.y + 6, .w = 30, .h = 28 };
+    u.c.round(r, 8, kit.c.raised);
+    u.c.border(r, @splat(8), 1, kit.c.line);
+    if (kit.iconButton(u, key, if (done) "Copied" else "Copy code", if (done) icons.check else icons.copy, r, .{ .size = 15, .pressed = done })) {
+        husk.copy(b.raw);
+        code_copied = .{ .key = key, .at = u.now };
+    }
+    if (done) husk.redrawIn(@intCast(@max(1, 1520 - (u.now - code_copied.at))));
+}
+
 const rule_height = 38.85;
 fn rule(u: *Ui, r: Rect, y: f32, label: []const u8, new: bool) void {
     const s = text(13, 600);
@@ -436,12 +455,13 @@ fn item(u: *Ui, m: *Message, x: f32, top: f32, w: f32, drawing: bool, hover: boo
         y += editor(u, m, cx, y, cw, drawing);
     } else {
         if (drawing) u.say(m.text);
-        y += rich(u, m.text, cx, y, cw, drawing);
+        if (m.text.len > 0) y += rich(u, m.text, cx, y, cw, drawing);
         if (m.edited != 0) {
             if (drawing) _ = u.label(text(12, 400), "Edited", cx, y, 18, 100, kit.c.muted);
             y += 18;
         }
     }
+    if (m.files.len > 0) y += app.files.draw(u, m, cx, y, cw, drawing);
     if (m.reactions.items.len > 0) y += reactions(u, m, cx, y, cw, drawing);
     if (m.leads) y = @max(y, row + 40);
     return y + 2 - top;
@@ -460,7 +480,7 @@ fn quoted(u: *Ui, m: *Message, to: Hash, x: f32, y: f32, w: f32) void {
     if (old) |o| {
         const name = app.model.person(o.author).name;
         const nw = u.label(text(13, 700), name, x + 20, y, 22.85, w / 2, color);
-        const first = std.mem.sliceTo(preview(o.text), '\n');
+        const first = std.mem.sliceTo(summary(o), '\n');
         _ = u.label(s, first, x + 26 + nw, y, 22.85, w - 26 - nw, color);
     } else _ = u.label(s, "The original message was deleted", x + 20, y, 22.85, w - 20, color);
 }
@@ -612,24 +632,37 @@ fn composer(u: *Ui, r: Rect, key: u64, buf: *kit.Buffer, field_h: f32, title: []
         }
         insertion = "";
     }
+    const here = app.place.?;
+    const attached = app.files.count(here) > 0;
+    const top: f32 = if (app.reply_to != null) 0 else 13;
+    if (attached) {
+        const h = app.files.trayHeight(here);
+        const all: Rect = .{ .x = r.x, .y = y, .w = r.w, .h = r.bottom() - y };
+        u.c.roundEach(all, .{ top, top, 13, 13 }, kit.c.raised);
+        app.files.tray(u, here, .{ .x = r.x, .y = y, .w = r.w, .h = h });
+        y += h;
+    }
     const box: Rect = .{ .x = r.x, .y = y, .w = r.w, .h = r.bottom() - y };
     const under: kit.Color = kit.c.raised;
-    const top: f32 = if (app.reply_to != null) 0 else 13;
-    u.c.roundEach(box, .{ top, top, 13, 13 }, under);
-    u.c.border(box, .{ top, top, 13, 13 }, 1, if (u.focus == key) kit.c.accent else kit.c.line);
+    const outer: Rect = if (attached) .{ .x = box.x, .y = box.y - app.files.trayHeight(here), .w = box.w, .h = box.h + app.files.trayHeight(here) } else box;
+    if (!attached) u.c.roundEach(box, .{ top, top, 13, 13 }, under);
+    u.c.border(outer, .{ top, top, 13, 13 }, 1, if (u.focus == key) kit.c.accent else kit.c.line);
     var o = composer_options;
     o.autofocus = !app.covered() and app.editing == null;
     const hint = std.fmt.allocPrint(app.arena(), "Message {s}{s}", .{ if (direct) "@" else "#", title }) catch "";
     o.placeholder = hint;
-    const f = u.field(key, "Message", .{ .x = box.x + 17, .y = box.y + 14, .w = box.w - 119, .h = field_h }, .{ .x = box.x, .y = box.y, .w = box.w - 92, .h = box.h }, buf, o);
+    const f = u.field(key, "Message", .{ .x = box.x + 17, .y = box.y + 14, .w = box.w - 159, .h = field_h }, .{ .x = box.x, .y = box.y, .w = box.w - 132, .h = box.h }, buf, o);
     if (f.changed) {
         suggest_off = false;
         suggest_choice = 0;
+        app.typing(std.mem.trim(u8, buf.items, " \n\t").len > 0);
     }
-    const full = std.mem.trim(u8, buf.items, " \n\t").len > 0;
+    const full = attached or std.mem.trim(u8, buf.items, " \n\t").len > 0;
     const by = box.bottom() - 43;
     const smile: Rect = .{ .x = box.right() - 85, .y = by, .w = 36, .h = 36 };
     if (kit.iconButton(u, id(.{"emoji"}), "Emoji", icons.smile, smile, .{ .size = 21 })) app.pop(.{ .emoji = null }, smile);
+    const clip: Rect = .{ .x = box.right() - 125, .y = by, .w = 36, .h = 36 };
+    if (kit.iconButton(u, id(.{"attach"}), "Attach a file", icons.paperclip, clip, .{ .size = 20 })) app.files.choose();
     const go: Rect = .{ .x = box.right() - 43, .y = by, .w = 36, .h = 36 };
     var sent = false;
     const left = app.toWait();
@@ -832,6 +865,18 @@ pub fn preview(source: []const u8) []const u8 {
     return out.items;
 }
 
+/// The same for a whole message, which may only have files.
+pub fn summary(m: *const Message) []const u8 {
+    if (m.files.len == 0) return preview(m.text);
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(app.arena(), preview(m.text)) catch {};
+    for (m.files) |f| {
+        if (out.items.len > 0) out.append(app.arena(), '\n') catch {};
+        out.appendSlice(app.arena(), f.name) catch {};
+    }
+    return out.items;
+}
+
 /// Draws formatted text and returns its height.
 fn rich(u: *Ui, source: []const u8, x: f32, top: f32, width: f32, drawing: bool) f32 {
     var y = top;
@@ -853,6 +898,7 @@ fn rich(u: *Ui, source: []const u8, x: f32, top: f32, width: f32, drawing: bool)
                 u.c.round(box, 10, kit.c.side);
                 u.c.border(box, @splat(10), 1, kit.c.line);
                 code(u, mono, b.text, b.lang, lines.items, x + 15, box.y + 11, at);
+                copyCode(u, box, b, n);
             }
             y += h + 12;
             continue;

@@ -39,5 +39,5 @@ fn window() !void {
         std.log.err("could not start: {t}", .{e});
         std.process.exit(1);
     };
-    try husk.run(.{ .title = "Quikk", .min_width = 880, .min_height = 520, .draw = app.draw });
+    try husk.run(.{ .title = "Quikk", .min_width = 880, .min_height = 520, .draw = app.draw, .take = app.files.take });
 }

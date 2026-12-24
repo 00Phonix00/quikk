@@ -21,14 +21,14 @@ fn print(text: []const u8) void {
     core.sys.output("\n");
 }
 
-fn hear(from: [32]u8, sound: []const u8) void {
+fn hear(from: [32]u8, what: core.node.Heard, sound: []const u8) void {
     var buf: [4096]u8 = undefined;
-    print(std.fmt.bufPrint(&buf, "{{\"type\":\"sound\",\"from\":\"{s}\",\"data\":\"{x}\"}}", .{ &core.sys.hex(from), sound }) catch return);
+    print(std.fmt.bufPrint(&buf, "{{\"type\":\"sound\",\"from\":\"{s}\",\"what\":\"{t}\",\"data\":\"{x}\"}}", .{ &core.sys.hex(from), what, sound }) catch return);
 }
 
-fn see(from: [32]u8, w: u16, h: u16, data: []const u8) void {
+fn see(from: [32]u8, kind: core.screen.Kind, w: u16, h: u16, data: []const u8) void {
     var buf: [256]u8 = undefined;
-    print(std.fmt.bufPrint(&buf, "{{\"type\":\"picture\",\"from\":\"{s}\",\"w\":{d},\"h\":{d},\"size\":{d},\"first\":{d}}}", .{ &core.sys.hex(from), w, h, data.len, data[0] }) catch return);
+    print(std.fmt.bufPrint(&buf, "{{\"type\":\"picture\",\"from\":\"{s}\",\"what\":\"{t}\",\"w\":{d},\"h\":{d},\"size\":{d},\"first\":{d}}}", .{ &core.sys.hex(from), kind, w, h, data.len, data[0] }) catch return);
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
@@ -63,12 +63,40 @@ pub fn main(init: std.process.Init.Minimal) !void {
             const cut = std.mem.indexOfScalar(u8, text, ' ') orelse text.len;
             const rest = std.mem.trim(u8, text[cut..], " ");
             if (std.mem.eql(u8, text[0..cut], "speak")) {
-                node.speak(rest);
+                node.speak(.voice, rest);
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            if (std.mem.eql(u8, text[0..cut], "mute")) {
+                node.setMuted(std.mem.eql(u8, rest, "on"), false);
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            // Followed by the space, and the channel. Nothing after it means no longer.
+            if (std.mem.eql(u8, text[0..cut], "typing")) {
+                const gap = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+                node.sendTyping(core.sys.unhex(32, rest[0..gap]) catch continue, std.mem.trim(u8, rest[gap..], " "), gap < rest.len);
                 print("{\"type\":\"reply\",\"ok\":{}}");
                 continue;
             }
             if (std.mem.eql(u8, text[0..cut], "share")) {
-                core.screen.share(node, std.mem.eql(u8, rest, "on"));
+                core.screen.share(node, .screen, std.mem.eql(u8, rest, "on"));
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            if (std.mem.eql(u8, text[0..cut], "film")) {
+                core.screen.share(node, .camera, std.mem.eql(u8, rest, "on"));
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            if (std.mem.eql(u8, text[0..cut], "look")) {
+                core.screen.watchCameras(node, std.mem.eql(u8, rest, "on"));
+                print("{\"type\":\"reply\",\"ok\":{}}");
+                continue;
+            }
+            // Sound that goes with the screen.
+            if (std.mem.eql(u8, text[0..cut], "play")) {
+                node.speak(.screen, rest);
                 print("{\"type\":\"reply\",\"ok\":{}}");
                 continue;
             }
@@ -78,12 +106,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 continue;
             }
             // Sends a made-up picture of so many bytes, if anybody is ready for it.
-            if (std.mem.eql(u8, text[0..cut], "show")) {
+            if (std.mem.eql(u8, text[0..cut], "show") or std.mem.eql(u8, text[0..cut], "pose")) {
+                const kind: core.screen.Kind = if (text[0] == 's') .screen else .camera;
                 const size = try std.fmt.parseInt(usize, rest, 10);
                 const data = try a.allocator().alloc(u8, size);
-                const w = core.screen.watchers(node);
+                const w = core.screen.watchers(node, kind);
                 @memset(data, @intFromBool(w.whole));
-                if (w.ready > 0) core.screen.show(node, 640, 480, data, w.whole);
+                if (w.ready > 0) core.screen.show(node, kind, 640, 480, data, w.whole);
                 print(try std.fmt.allocPrint(a.allocator(), "{{\"type\":\"reply\",\"ok\":{{\"ready\":{d},\"all\":{d},\"whole\":{}}}}}", .{ w.ready, w.all, w.whole }));
                 continue;
             }

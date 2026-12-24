@@ -43,6 +43,21 @@ await run(async () => {
   if (c.pictures.length) throw new Error('somebody got pictures without asking')
   console.log('ok  who does not watch gets nothing')
 
+  // The sound of the computer goes with the screen, and cameras stand by themselves.
+  const film = (size: number) => a.plain<{ ready: number; all: number; whole: boolean }>(`pose ${size}`)
+  const heard = (p: Peer) => p.sounds.filter((s) => s.what === 'screen').length
+  await until('who watches hears the computer', async () => (await a.plain('play music'), heard(b) > 0))
+  if (heard(c)) throw new Error('somebody heard the computer without watching')
+  await a.plain('film on')
+  if ((await film(1000)).all !== 0) throw new Error('a camera was sent to people who did not ask')
+  await c.plain('look on')
+  await until('who looks sees the camera', async () => (await film(9000), c.pictures.some((p) => p.what === 'camera' && p.size === 9000)))
+  if (c.pictures.some((p) => p.what === 'screen') || b.pictures.some((p) => p.what === 'camera')) throw new Error('screen and camera were mixed up')
+  if (c.pictures[0].first !== 1) throw new Error('the first picture does not stand by itself')
+  await a.plain('film off')
+  await until('turning it off ends it', async () => (await film(1000)).all === 0)
+  c.pictures.length = 0
+
   await b.plain('watch -')
   await until('stopping is heard', async () => (await show(1000)).all === 0)
   await c.plain(`watch ${me}`)

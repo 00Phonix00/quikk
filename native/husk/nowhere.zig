@@ -35,3 +35,13 @@ pub fn readPicture(_: []const u8, _: usize, _: []u32) bool {
     return false;
 }
 pub fn theme(_: bool, _: ui.Color) void {}
+const taken = @import("taken.zig");
+pub fn pasteFiles() bool {
+    return false;
+}
+pub fn pastePicture(_: usize) ?taken.Image {
+    return null;
+}
+pub fn readImage(_: []const u8, _: usize) ?taken.Image {
+    return null;
+}

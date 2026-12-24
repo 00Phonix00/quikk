@@ -10,6 +10,30 @@ const gpa = std.heap.c_allocator;
 pub const Hash = [32]u8;
 
 pub const max_text = 4000;
+pub const max_files = 6;
+pub const max_name = 120;
+pub const max_side = core.codec.max_side;
+
+/// A picture or another file in a message. What is in it comes by itself, see core/files.zig.
+pub const File = struct {
+    id: Hash,
+    name: []const u8,
+    size: u32,
+    /// Zero for everything but pictures.
+    w: u16 = 0,
+    h: u16 = 0,
+};
+const RawFile = struct { id: []const u8, name: []const u8 = "", size: u32 = 0, w: u16 = 0, h: u16 = 0 };
+fn readFiles(a: std.mem.Allocator, raw: []const RawFile) ?[]const File {
+    if (raw.len > max_files) return null;
+    const out = a.alloc(File, raw.len) catch return null;
+    for (out, raw) |*f, r| {
+        if (!isText(r.name, 1, max_name, false) or r.size == 0 or r.size > core.files.max_size) return null;
+        if ((r.w == 0) != (r.h == 0) or r.w > max_side or r.h > max_side) return null;
+        f.* = .{ .id = core.sys.unhex(32, r.id) catch return null, .name = r.name, .size = r.size, .w = r.w, .h = r.h };
+    }
+    return out;
+}
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
@@ -27,6 +51,7 @@ pub const Body = struct {
     bio: []const u8 = "",
     picture: []const u8 = "",
     text: []const u8 = "",
+    files: []const File = &.{},
     channel: []const u8 = "",
     reply: ?Hash = null,
     target: Hash = @splat(0),
@@ -48,6 +73,7 @@ const Raw = struct {
     bio: []const u8 = "",
     picture: []const u8 = "",
     text: []const u8 = "",
+    files: []const RawFile = &.{},
     channel: []const u8 = "",
     reply: ?[]const u8 = null,
     target: ?[]const u8 = null,
@@ -75,6 +101,7 @@ pub fn readBody(a: std.mem.Allocator, json: []const u8) ?Body {
     var b: Body = .{ .t = t, .id = r.id, .name = r.name, .category = r.category, .bio = r.bio, .picture = if (r.picture.len <= pictures.max_text) r.picture else "", .text = r.text, .channel = r.channel, .emoji = r.emoji, .on = r.on, .pause = r.pause };
     if (r.target) |x| b.target = core.sys.unhex(32, x) catch return null;
     if (r.reply) |x| b.reply = core.sys.unhex(32, x) catch return null;
+    if (t == .msg) b.files = readFiles(a, r.files) orelse return null;
     const ok = switch (t) {
         .server => isText(b.name, 1, 100, false),
         .category => isKey(b.id) and isText(b.name, 1, 100, false),
@@ -85,7 +112,7 @@ pub fn readBody(a: std.mem.Allocator, json: []const u8) ?Body {
         .channel_edit => isKey(b.id) and isText(b.name, 1, 100, false) and b.pause <= max_pause,
         .channel_delete => isKey(b.id),
         .profile => names.valid(b.name) and isText(b.bio, 0, 480, false),
-        .msg => isText(b.text, 1, max_text, true) and (b.channel.len == 0 or isKey(b.channel)),
+        .msg => isText(b.text, if (b.files.len > 0) 0 else 1, max_text, true) and (b.channel.len == 0 or isKey(b.channel)),
         .edit => r.target != null and isText(b.text, 1, max_text, true),
         .react => r.target != null and isText(b.emoji, 1, 32, false),
         .delete, .pin => r.target != null,
@@ -99,6 +126,7 @@ pub const Message = struct {
     author: Hash,
     at: i64,
     text: []const u8,
+    files: []const File = &.{},
     edited: i64 = 0,
     reply: ?Hash = null,
     pinned: bool = false,
@@ -155,6 +183,9 @@ pub const Space = struct {
     direct: []*Message = &.{},
     profiles: std.AutoArrayHashMapUnmanaged(Hash, Profile) = .empty,
     paces: std.StringHashMapUnmanaged(Pace) = .empty,
+    /// What the messages have with them, newest first, and what only deleted ones had.
+    files: std.ArrayList(struct { author: Hash, file: File }) = .empty,
+    dropped: std.ArrayList(Hash) = .empty,
 
     pub fn add(s: *Space, id: Hash, author: Hash, at: i64, json: []const u8) void {
         const body = readBody(s.keep.allocator(), json) orelse return;
@@ -200,6 +231,8 @@ pub const Space = struct {
         s.profiles = .empty;
         s.paces = .empty;
         s.direct = &.{};
+        s.files = .empty;
+        s.dropped = .empty;
         s.fold(a) catch {};
     }
 
@@ -248,9 +281,12 @@ pub const Space = struct {
                         last.value_ptr.* = e.at;
                     }
                     if (blocked.contains(e.author)) continue;
-                    if (s.wiped.get(e.author)) |until| if (e.at <= until) continue;
+                    if (s.wiped.get(e.author)) |until| if (e.at <= until) {
+                        for (b.files) |f| try s.dropped.append(a, f.id);
+                        continue;
+                    };
                     const m = try a.create(Message);
-                    m.* = .{ .id = e.id, .author = e.author, .at = e.at, .text = b.text, .reply = b.reply };
+                    m.* = .{ .id = e.id, .author = e.author, .at = e.at, .text = b.text, .files = b.files, .reply = b.reply };
                     const list = try lists.getOrPutValue(a, b.channel, .empty);
                     try list.value_ptr.append(a, m);
                     try found.put(a, e.id, m);
@@ -289,6 +325,14 @@ pub const Space = struct {
                 .pin => m.pinned = b.on,
                 .react => try react(a, m, b.emoji, e.author, b.on),
                 else => unreachable,
+            }
+        }
+        for (lists.values()) |list| {
+            var i = list.items.len;
+            while (i > 0) {
+                i -= 1;
+                const m = list.items[i];
+                for (m.files) |f| if (m.gone) try s.dropped.append(a, f.id) else try s.files.append(a, .{ .author = m.author, .file = f });
             }
         }
         for (lists.keys(), lists.values()) |key, *list| {
@@ -350,6 +394,10 @@ pub const Person = struct {
     voice: ?core.node.Room = null,
     /// Whether they show their screen.
     sharing: bool = false,
+    camera: bool = false,
+    muted: bool = false,
+    deafened: bool = false,
+    typing: ?core.node.Typing = null,
 };
 
 fn fresh(id: Hash) Person {
@@ -509,10 +557,17 @@ pub const Model = struct {
             const who = get(m, a, p.link.session.peer);
             who.presence = std.meta.stringToEnum(Presence, p.status) orelse .online;
             if (p.voice) |v| who.voice = v;
-            who.sharing = p.sharing;
+            who.sharing = p.views[0].sharing;
+            who.camera = p.views[1].sharing;
+            who.muted = p.muted;
+            who.deafened = p.deafened;
+            who.typing = p.typing;
         };
         get(m, a, m.me).voice = n.voice;
-        get(m, a, m.me).sharing = n.sharing;
+        get(m, a, m.me).sharing = n.sharing[0];
+        get(m, a, m.me).camera = n.sharing[1];
+        get(m, a, m.me).muted = n.muted;
+        get(m, a, m.me).deafened = n.deafened;
         m.hidden = !n.direct;
         m.offer = n.relay.offer;
         m.reach = n.relay.reach;

@@ -48,6 +48,21 @@ Fresh installs start with the relays listed in `native/core/seeds.txt` when the 
 learn about others by themselves. You can also add one in Settings, under Relays. Without any relay, people can still choose "Shown to friends" in
 Settings, under Privacy, and connect directly, which shows friends their address.
 
+## Pictures and files
+
+Paste them, drop them on the window, or choose them with the paper clip, up to 25 MB each. They wait
+on your computer until somebody from the conversation is online, and then go straight through the
+relays, which never keep them. Whoever has one passes it on to the others. Pictures are made smaller
+and lose what the camera wrote into them, such as the place, unless you choose "Send as file".
+
+## Calls
+
+A voice channel can also show cameras and screens. Only people who look get the pictures. A shared
+screen brings the sound of the computer along, without the call itself. On Windows that needs a
+version from 2020 or newer, and on macOS 14 or newer. Click a person to change how loud they are.
+Settings, Sounds has the microphone, the speakers and a key to hold while you talk. On Linux with
+Wayland, that key only works while Quikk is in front.
+
 ## Servers
 
 Whoever makes a server owns it. Right-click a person to kick or ban them, and a channel to rename it,
@@ -104,7 +119,8 @@ they tell everybody about it. To have fresh installs start with it too, add its 
 `native/core/seeds.txt` in a pull request.
 
 Without `--update` in the service it only changes when you replace it. `quikk --help` lists the other
-options. A call between two people uses about 100 MB an hour, and waiting messages
+options. A call between two people uses about 100 MB an hour, a
+camera up to 200 MB and a shared screen up to 1 GB for each person who watches, and waiting messages
 take up to 4 GB of disk space, or what `--storage` says.
 
 ## Where things are
@@ -155,6 +171,7 @@ developer account. Choose "Always Allow".
 - The windows on Linux and Windows are new, and nobody has used them yet.
 - A cooldown goes by the times that people sign. Somebody with a changed app could make those up, so
   ban whoever does.
+- A picture or file only arrives while somebody who has it is online.
 - Deleted channels and messages disappear from the app, but a changed one could still show them.
 - A message you write just before closing Quikk may only leave the next time you open it.
 - A server invite cannot be taken back. Whoever has one can also read what waits at relays for that

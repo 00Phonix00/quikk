@@ -19,6 +19,10 @@ const files = blk: {
 pub const Volume = enum { off, quiet, normal, loud };
 pub var volume: Volume = .normal;
 
+/// What the system shows about new messages while Quikk is not in front.
+pub const Notices = enum { off, names, all };
+pub var notices: Notices = .all;
+
 pub fn play(kind: Kind) void {
     const v: f32 = switch (volume) {
         .off => return,
@@ -79,6 +83,7 @@ var last_played: i64 = 0;
 /// Looks for messages that just came in. What was written long ago arrives in silence.
 pub fn listen() void {
     var kind: ?Kind = null;
+    about = null;
     for (app.model.spaces.items) |s| {
         if (s.peer) |p| look(.direct(p), &kind) else if (!s.outside) for (s.categories.items) |c| for (c.channels.items) |ch| look(.channel(s.id, ch.id), &kind);
     }
@@ -88,6 +93,21 @@ pub fn listen() void {
     if (now - last_played < 1500 or app.me().presence == .busy) return;
     last_played = now;
     play(k);
+    if (about) |x| tell(x);
+}
+
+/// The message to tell about. Mentions come before others.
+var about: ?struct { place: app.Place, m: *models.Message } = null;
+fn tell(x: @TypeOf(about.?)) void {
+    if (notices == .off or husk.focused()) return;
+    const a = app.arena();
+    const who = app.model.person(x.m.author).name;
+    const where = if (x.place.peer != null) "" else if (app.model.space(x.place.space)) |s| if (s.channel(x.place.name())) |c| std.fmt.allocPrint(a, " in #{s}", .{c.name}) catch "" else "" else "";
+    const title = std.fmt.allocPrint(a, "{s}{s}", .{ who, where }) catch return;
+    const words = if (notices == .all) @import("chat.zig").summary(x.m) else "New message";
+    var n = @min(words.len, 200);
+    while (n > 0 and n < words.len and words[n] & 0xc0 == 0x80) n -= 1;
+    husk.notify(title, words[0..n]);
 }
 
 fn look(p: app.Place, kind: *?Kind) void {
@@ -108,5 +128,8 @@ fn look(p: app.Place, kind: *?Kind) void {
     if (models.same(m.author, app.model.me) or models.blocked.contains(m.author) or core.sys.now() - m.at > 60_000) return;
     const reading = husk.focused() and app.settings == null and if (app.place) |*x| x.eql(p) else false;
     if (reading) return;
-    if (p.peer == null and markdown.mentions(m.text, app.myHandle())) kind.* = .mention else if (kind.* == null) kind.* = .message;
+    const mention = p.peer == null and markdown.mentions(m.text, app.myHandle());
+    if (!mention and kind.* != null) return;
+    if (mention) kind.* = .mention else kind.* = .message;
+    about = .{ .place = p, .m = m };
 }
