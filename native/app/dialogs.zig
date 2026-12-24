@@ -10,6 +10,7 @@ const models = @import("model.zig");
 const chat = @import("chat.zig");
 const settings = @import("settings.zig");
 const menu = @import("menu.zig");
+const share = @import("share.zig");
 const gpa = std.heap.c_allocator;
 const Ui = kit.Ui;
 const Rect = kit.Rect;
@@ -32,6 +33,7 @@ var measured: f32 = 0;
 var phrase: Buffer = .empty;
 var file: []const u8 = "";
 var sure = false;
+var pause: u32 = 0;
 
 pub fn set(b: *Buffer, value: []const u8) void {
     b.clearRetainingCapacity();
@@ -61,9 +63,14 @@ pub fn open(d: app.Dialog) void {
     phrase.clearRetainingCapacity();
     file = "";
     sure = false;
+    husk.owner.forget();
     switch (d) {
         .friend => my_code = app.invite(null),
         .invite => |s| my_code = app.invite(s),
+        .edit_channel => |p| if (channelOf(p)) |ch| {
+            set(&name, ch.name);
+            pause = ch.pause;
+        },
         // Points into data that is rebuilt whenever news arrives.
         .channel => |c| app.dialog = .{ .channel = .{ .space = c.space, .category = gpa.dupe(u8, c.category) catch "" } },
         else => {},
@@ -170,6 +177,10 @@ pub fn draw(u: *Ui) void {
             finish(u, p);
         },
         .channel => |c| channel(u, c.space, c.category),
+        .edit_channel => |x| editChannel(u, x),
+        .delete_channel => |x| deleteChannel(u, x),
+        .updates => askToUpdate(u),
+        .words => confirmWords(u),
         .remove => |x| remove(u, x.space, x.who, x.ban),
         .banned => |s| bannedPeople(u, s),
         .leave => |s| leave(u, s),
@@ -216,25 +227,148 @@ fn channel(u: *Ui, space: app.Hash, category: []const u8) void {
     if (hit) voice = true;
     p.y += kit.line_height + 16;
     const f = field(u, &p, "Channel name", &name, .{ .max = 40, .autofocus = true });
-    const typed = trimmed(&name);
-    var final: []const u8 = typed;
-    if (!voice) {
-        var out: std.ArrayList(u8) = .empty;
-        var words = std.mem.tokenizeAny(u8, typed, " \t");
-        while (words.next()) |x| {
-            if (out.items.len > 0) out.append(app.arena(), '-') catch {};
-            for (x) |ch| out.append(app.arena(), std.ascii.toLower(ch)) catch {};
-        }
-        final = out.items;
-    }
-    if (!std.mem.eql(u8, final, typed)) {
-        p.y += 16;
-        say(u, &p, print("It will be called #{s}.", .{final}), kit.c.muted);
-    }
+    const final = finalName(u, &p, voice);
     p.y += 16;
     if ((act(u, &p, "Create channel", .{ .kind = .primary, .enabled = final.len > 0 }) or f.submit) and final.len > 0) {
         app.createChannel(space, category, final, voice);
         app.closeDialog(u);
+    }
+    finish(u, p);
+}
+
+/// What a channel will be called, which is said when it differs from what was typed.
+fn finalName(u: *Ui, p: *Page, is_voice: bool) []const u8 {
+    const typed = trimmed(&name);
+    if (is_voice) return typed;
+    var out: std.ArrayList(u8) = .empty;
+    var words = std.mem.tokenizeAny(u8, typed, " \t");
+    while (words.next()) |x| {
+        if (out.items.len > 0) out.append(app.arena(), '-') catch {};
+        for (x) |ch| out.append(app.arena(), std.ascii.toLower(ch)) catch {};
+    }
+    if (!std.mem.eql(u8, out.items, typed)) {
+        p.y += 16;
+        say(u, p, print("It will be called #{s}.", .{out.items}), kit.c.muted);
+    }
+    return out.items;
+}
+
+fn channelOf(p: app.Place) ?*models.Channel {
+    return (app.model.space(p.space) orelse return null).channel(p.name());
+}
+
+const pauses = [_]struct { u32, []const u8 }{
+    .{ 0, "Off" },    .{ 5, "5 seconds" },  .{ 10, "10 seconds" }, .{ 30, "30 seconds" },
+    .{ 60, "1 minute" }, .{ 300, "5 minutes" }, .{ 900, "15 minutes" }, .{ 3600, "1 hour" },
+    .{ 21600, "6 hours" },
+};
+
+fn editChannel(u: *Ui, place: app.Place) void {
+    // Somebody may have deleted it from another computer.
+    const ch = channelOf(place) orelse return app.closeDialog(u);
+    var p = begin(u, "Edit channel");
+    const f = field(u, &p, "Channel name", &name, .{ .max = 40, .autofocus = true });
+    const final = finalName(u, &p, ch.voice);
+    p.y += 18;
+    if (!ch.voice) {
+        title_(u, &p, "Cooldown");
+        for (pauses, 0..) |x, i| {
+            var hit = false;
+            const column: f32 = @floatFromInt(i % 3);
+            _ = kit.radio(u, id(.{ "pause", i }), x[1], p.x + column * p.w / 3, p.y, pause == x[0], &hit);
+            if (hit) pause = x[0];
+            if (i % 3 == 2) p.y += kit.line_height + 8;
+        }
+        p.y += 2;
+        say(u, &p, "How long everybody except you waits between two messages here.", kit.c.muted);
+        p.y += 20;
+    }
+    const ready = final.len > 0;
+    switch (pair(u, &p, "Save", .{ .kind = .primary, .enabled = ready }, "Cancel")) {
+        .main => save(u, place, ch, final),
+        .other => app.closeDialog(u),
+        .neither => if (f.submit and ready) save(u, place, ch, final),
+    }
+    finish(u, p);
+}
+fn save(u: *Ui, place: app.Place, ch: *const models.Channel, final: []const u8) void {
+    if (final.len == 0) return;
+    if (!std.mem.eql(u8, final, ch.name) or pause != ch.pause) app.editChannel(place, final, pause);
+    app.closeDialog(u);
+}
+
+fn deleteChannel(u: *Ui, place: app.Place) void {
+    const ch = channelOf(place) orelse return app.closeDialog(u);
+    var p = begin(u, print("Delete {s}{s}?", .{ if (ch.voice) "" else "#", ch.name }));
+    say(u, &p, if (ch.voice) "It disappears for everybody in this server, and whoever is in it leaves. You can't undo this." else "It disappears for everybody in this server, with all its messages. You can't undo this.", kit.c.text);
+    p.y += 20;
+    if (choose(u, &p, "Delete channel", "Cancel")) {
+        app.deleteChannel(place);
+        app.closeDialog(u);
+    }
+    finish(u, p);
+}
+
+// ---------------------------------------------------------------- keeping up to date
+
+fn askToUpdate(u: *Ui) void {
+    var p = begin(u, "Keep Quikk up to date?");
+    say(u, &p, "Quikk can install new versions by itself. They are ready the next time you open it.", kit.c.text);
+    p.y += 12;
+    say(u, &p, "They come from GitHub, which sees your IP address when Quikk looks for one. Each has to carry our signature, or it is not installed.", kit.c.muted);
+    p.y += 20;
+    switch (pair(u, &p, "Turn on", .{ .kind = .primary }, "Not now")) {
+        .main => {
+            app.setUpdates(true);
+            app.closeDialog(u);
+        },
+        .other => app.closeDialog(u),
+        .neither => {},
+    }
+    p.y += 14;
+    say(u, &p, "You can change this in Settings.", kit.c.muted);
+    finish(u, p);
+}
+
+// ---------------------------------------------------------------- before the recovery words
+
+fn confirmWords(u: *Ui) void {
+    var p = begin(u, "Show your recovery words?");
+    if (share.sharing()) {
+        say(u, &p, "You are showing your screen, so others could read them. Stop sharing first.", kit.c.text);
+        return finish(u, p);
+    }
+    say(u, &p, "Anybody who sees them can take over your account for good, and you can't change them. Never send them to anybody, whoever asks.", kit.c.text);
+    p.y += 18;
+    const answer = husk.owner.answer();
+    // Once it was asked, the answer decides.
+    if (sure) switch (answer) {
+        .yes, .impossible => {
+            husk.owner.forget();
+            settings.reveal();
+            app.closeDialog(u);
+            return finish(u, p);
+        },
+        .no, .none => {
+            husk.owner.forget();
+            sure = false;
+            problem = "Your computer could not confirm that it is you, so the words stay hidden.";
+        },
+        .asking => {},
+    };
+    const f = field(u, &p, "Type quikk to continue", &code, .{ .max = 20, .autofocus = true });
+    if (f.changed) problem = "";
+    const ready = std.ascii.eqlIgnoreCase(trimmed(&code), "quikk") and !sure;
+    p.y += 12;
+    say(u, &p, if (problem.len > 0) problem else if (sure) "Confirm it in the window that your computer opened." else "Then your computer asks for your password. Quikk doesn't see it.", if (problem.len > 0) kit.c.danger else kit.c.muted);
+    p.y += 20;
+    const pressed = pair(u, &p, "Continue", .{ .kind = .primary, .enabled = ready }, "Cancel");
+    if (pressed == .other) app.closeDialog(u);
+    if ((pressed == .main or f.submit) and ready) {
+        problem = "";
+        sure = true;
+        husk.owner.ask();
+        u.again = true;
     }
     finish(u, p);
 }
@@ -575,7 +709,7 @@ pub fn drawPopover(u: *Ui) void {
         .h = h,
     };
     u.openLayer(r, false);
-    if (u.clickedOutside(r) or (u.context and !r.has(u.mx, u.my))) return app.closePopover(u);
+    if (u.clickedOutside(r) or (u.context and !r.has(u.mx, u.my))) return app.pressOutside(u);
     u.c.shadow(r, 14, 40, 16, kit.c.shadow);
     u.c.round(r, 14, kit.c.raised);
     const inner = r.inset(1, 1);

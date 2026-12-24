@@ -1,4 +1,5 @@
 const std = @import("std");
+const zon = @import("build.zig.zon");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -9,6 +10,9 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "testing", testing);
     const portable = b.option(bool, "portable", "Use what Windows and Linux use on macOS too, for tests") orelse false;
     options.addOption(bool, "portable", portable);
+    // Another one is only for trying out updates.
+    const version = b.option([]const u8, "version", "Say that this is another version") orelse zon.version;
+    options.addOption([]const u8, "version", version);
     const options_module = options.createModule();
 
     const core = b.createModule(.{
@@ -37,8 +41,14 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "options", .module = options_module }, .{ .name = "core", .module = core } },
     });
     const mac = target.result.os.tag == .macos;
-    if (mac) for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo", "Security" }) |f| husk.linkFramework(f, .{});
+    if (mac) for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo", "Security", "LocalAuthentication" }) |f| husk.linkFramework(f, .{});
     if (mac) husk.linkSystemLibrary("objc", .{});
+    // Zig only looks for these by itself when it builds for exactly this Mac.
+    if (mac and !target.query.isNativeOs()) {
+        const sdk = std.mem.trim(u8, b.run(&.{ "/usr/bin/xcrun", "--show-sdk-path" }), "\n");
+        husk.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+        husk.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
+    }
 
     const app = b.addExecutable(.{ .name = "Quikk", .root_module = b.createModule(.{
         .root_source_file = b.path("native/main.zig"),
@@ -60,7 +70,7 @@ pub fn build(b: *std.Build) void {
     const install = b.getInstallStep();
     const parts = [_]*std.Build.Step{
         &b.addInstallArtifact(app, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("{s}/MacOS", .{bundle}) } } }).step,
-        &b.addInstallFile(b.path("native/Info.plist"), b.fmt("{s}/Info.plist", .{bundle})).step,
+        &b.addInstallFile(b.addWriteFiles().add("Info.plist", std.mem.replaceOwned(u8, b.allocator, @embedFile("native/Info.plist"), "0.0.0", version) catch @panic("OOM")), b.fmt("{s}/Info.plist", .{bundle})).step,
         &b.addInstallFile(b.path("native/Quikk.icns"), b.fmt("{s}/Resources/Quikk.icns", .{bundle})).step,
     };
     // Signed without a developer account, which is enough to run it on the Mac that built it.
@@ -82,7 +92,7 @@ pub fn build(b: *std.Build) void {
 /// One program per part, so they build and run side by side.
 fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, options_module: *std.Build.Module) void {
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "names", "words", "disk", "keys", "chain", "noise", "net", "node", "relay", "mail", "codec", "voice" }) |name| {
+    for ([_][]const u8{ "names", "words", "disk", "keys", "chain", "noise", "net", "node", "relay", "mail", "codec", "voice", "update" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/core/{s}.zig", .{name})),
             .target = target,

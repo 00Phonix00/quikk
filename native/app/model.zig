@@ -19,7 +19,7 @@ pub fn same(a: Hash, b: Hash) bool {
 }
 
 pub const Body = struct {
-    t: enum { server, category, channel, profile, msg, edit, delete, react, pin },
+    t: enum { server, category, channel, profile, msg, edit, delete, react, pin, channel_edit, channel_delete },
     id: []const u8 = "",
     name: []const u8 = "",
     category: []const u8 = "",
@@ -32,7 +32,12 @@ pub const Body = struct {
     target: Hash = @splat(0),
     emoji: []const u8 = "",
     on: bool = false,
+    /// Seconds between two messages of one person.
+    pause: u32 = 0,
 };
+
+/// The longest pause a channel can have, as on Discord.
+pub const max_pause = 6 * 60 * 60;
 
 const Raw = struct {
     t: []const u8,
@@ -48,6 +53,7 @@ const Raw = struct {
     target: ?[]const u8 = null,
     emoji: []const u8 = "",
     on: bool = false,
+    pause: u32 = 0,
 };
 
 fn isKey(s: []const u8) bool {
@@ -66,7 +72,7 @@ fn isText(s: []const u8, min: usize, max: usize, lines: bool) bool {
 pub fn readBody(a: std.mem.Allocator, json: []const u8) ?Body {
     const r = std.json.parseFromSliceLeaky(Raw, a, json, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
     const t = std.meta.stringToEnum(@FieldType(Body, "t"), r.t) orelse return null;
-    var b: Body = .{ .t = t, .id = r.id, .name = r.name, .category = r.category, .bio = r.bio, .picture = if (r.picture.len <= pictures.max_text) r.picture else "", .text = r.text, .channel = r.channel, .emoji = r.emoji, .on = r.on };
+    var b: Body = .{ .t = t, .id = r.id, .name = r.name, .category = r.category, .bio = r.bio, .picture = if (r.picture.len <= pictures.max_text) r.picture else "", .text = r.text, .channel = r.channel, .emoji = r.emoji, .on = r.on, .pause = r.pause };
     if (r.target) |x| b.target = core.sys.unhex(32, x) catch return null;
     if (r.reply) |x| b.reply = core.sys.unhex(32, x) catch return null;
     const ok = switch (t) {
@@ -76,6 +82,8 @@ pub fn readBody(a: std.mem.Allocator, json: []const u8) ?Body {
             b.kind = std.meta.stringToEnum(@FieldType(Body, "kind"), r.kind) orelse return null;
             break :blk isKey(b.id) and isKey(b.category) and isText(b.name, 1, 100, false);
         },
+        .channel_edit => isKey(b.id) and isText(b.name, 1, 100, false) and b.pause <= max_pause,
+        .channel_delete => isKey(b.id),
         .profile => names.valid(b.name) and isText(b.bio, 0, 480, false),
         .msg => isText(b.text, 1, max_text, true) and (b.channel.len == 0 or isKey(b.channel)),
         .edit => r.target != null and isText(b.text, 1, max_text, true),
@@ -108,13 +116,16 @@ pub const Message = struct {
         return false;
     }
 };
-pub const Channel = struct { id: []const u8, name: []const u8, voice: bool, messages: []*Message = &.{} };
+pub const Channel = struct { id: []const u8, name: []const u8, voice: bool, pause: u32 = 0, messages: []*Message = &.{} };
 pub const Category = struct { id: []const u8, name: []const u8, channels: std.ArrayList(*Channel) = .empty };
 pub const Gone = core.rules.Gone;
 pub const Profile = struct { name: []const u8, bio: []const u8, picture: []const u8, at: i64 };
 
 /// People whose messages we do not want to see.
 pub var blocked: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
+
+/// How fast people may write in a channel, and when each of them last did.
+const Pace = struct { pause: u32 = 0, last: std.AutoHashMapUnmanaged(Hash, i64) = .empty };
 
 const Item = struct { id: Hash, author: Hash, at: i64, body: Body };
 
@@ -143,6 +154,7 @@ pub const Space = struct {
     members: std.ArrayList(Hash) = .empty,
     direct: []*Message = &.{},
     profiles: std.AutoArrayHashMapUnmanaged(Hash, Profile) = .empty,
+    paces: std.StringHashMapUnmanaged(Pace) = .empty,
 
     pub fn add(s: *Space, id: Hash, author: Hash, at: i64, json: []const u8) void {
         const body = readBody(s.keep.allocator(), json) orelse return;
@@ -160,6 +172,18 @@ pub const Space = struct {
         for (s.categories.items) |c| for (c.channels.items) |ch| if (eql(ch.id, id)) return ch;
         return null;
     }
+    /// Whether somebody runs this server, and can prove it.
+    pub fn isBoss(s: *const Space, who: Hash) bool {
+        return s.proven != null and same(s.proven.?, who);
+    }
+    /// How long somebody has to wait before they can write here again, in milliseconds.
+    pub fn wait(s: *const Space, id: []const u8, who: Hash, now: i64) i64 {
+        if (s.isBoss(who)) return 0;
+        const p = s.paces.get(id) orelse return 0;
+        const pause = @as(i64, p.pause) * 1000;
+        const last = p.last.get(who) orelse return 0;
+        return std.math.clamp(last +| pause -| now, 0, pause);
+    }
     pub fn firstText(s: *const Space) ?*Channel {
         for (s.categories.items) |c| for (c.channels.items) |ch| if (!ch.voice) return ch;
         return null;
@@ -174,6 +198,7 @@ pub const Space = struct {
         s.categories = .empty;
         s.members = .empty;
         s.profiles = .empty;
+        s.paces = .empty;
         s.direct = &.{};
         s.fold(a) catch {};
     }
@@ -208,8 +233,20 @@ pub const Space = struct {
                     ch.* = .{ .id = b.id, .name = b.name, .voice = b.kind == .voice };
                     try c.channels.append(a, ch);
                 },
+                // Kept by itself, since it can be dated before the channel.
+                .channel_edit => if (s.isBoss(e.author)) {
+                    (try s.paces.getOrPutValue(a, b.id, .{})).value_ptr.pause = b.pause;
+                },
                 .msg => {
                     if ((s.peer == null) != (b.channel.len > 0)) continue;
+                    // Everybody leaves out the same messages, so writing with a changed app
+                    // that does not wait gets nobody anywhere.
+                    if (s.peer == null and !s.isBoss(e.author)) {
+                        const pace = (try s.paces.getOrPutValue(a, b.channel, .{})).value_ptr;
+                        const last = try pace.last.getOrPut(a, e.author);
+                        if (last.found_existing and e.at -| last.value_ptr.* < @as(i64, pace.pause) * 1000) continue;
+                        last.value_ptr.* = e.at;
+                    }
                     if (blocked.contains(e.author)) continue;
                     if (s.wiped.get(e.author)) |until| if (e.at <= until) continue;
                     const m = try a.create(Message);
@@ -221,6 +258,16 @@ pub const Space = struct {
                 else => {},
             }
         }
+        for (s.items.items) |e| if (e.body.t == .channel_edit and s.isBoss(e.author)) if (s.channel(e.body.id)) |ch| {
+            ch.name = e.body.name;
+            ch.pause = if (ch.voice) 0 else e.body.pause;
+        };
+        for (s.items.items) |e| if (e.body.t == .channel_delete and s.isBoss(e.author)) for (s.categories.items) |*c| {
+            for (c.channels.items, 0..) |ch, i| if (eql(ch.id, e.body.id)) {
+                _ = c.channels.orderedRemove(i);
+                break;
+            };
+        };
         for (s.items.items) |e| {
             const b = e.body;
             const m = switch (b.t) {
@@ -230,7 +277,7 @@ pub const Space = struct {
             if (blocked.contains(e.author)) continue;
             // Only the author may change a message, and the owner may delete any.
             const mine = same(m.author, e.author);
-            const boss = s.proven != null and same(s.proven.?, e.author);
+            const boss = s.isBoss(e.author);
             switch (b.t) {
                 .edit => if (mine) {
                     m.text = b.text;
@@ -531,10 +578,58 @@ test "a server looks the same in any arrival order, and only authors change mess
     }
 }
 
+const tools = [_]Say{
+    .{ .id = h(1), .author = h(202), .at = 1000, .json = "{\"t\":\"server\",\"name\":\"Sketch Club\"}" },
+    .{ .id = h(2), .author = h(202), .at = 2000, .json = "{\"t\":\"category\",\"id\":\"c1\",\"name\":\"Text\"}" },
+    .{ .id = h(3), .author = h(202), .at = 3000, .json = "{\"t\":\"channel\",\"id\":\"a\",\"category\":\"c1\",\"name\":\"general\",\"kind\":\"text\"}" },
+    .{ .id = h(4), .author = h(202), .at = 4000, .json = "{\"t\":\"channel\",\"id\":\"b\",\"category\":\"c1\",\"name\":\"old\",\"kind\":\"text\"}" },
+    // Fast, but from before there was a pause.
+    .{ .id = h(5), .author = h(201), .at = 5000, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"1\"}" },
+    .{ .id = h(6), .author = h(201), .at = 5100, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"2\"}" },
+    .{ .id = h(7), .author = h(202), .at = 6000, .json = "{\"t\":\"channel_edit\",\"id\":\"a\",\"name\":\"lobby\",\"pause\":10}" },
+    .{ .id = h(8), .author = h(201), .at = 20000, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"3\"}" },
+    .{ .id = h(9), .author = h(201), .at = 25000, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"too soon\"}" },
+    // What was left out does not make the wait longer.
+    .{ .id = h(10), .author = h(201), .at = 30000, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"4\"}" },
+    .{ .id = h(11), .author = h(203), .at = 30001, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"5\"}" },
+    .{ .id = h(12), .author = h(202), .at = 30002, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"6\"}" },
+    .{ .id = h(13), .author = h(202), .at = 30003, .json = "{\"t\":\"msg\",\"channel\":\"a\",\"text\":\"7\"}" },
+    // Only the owner may do any of this.
+    .{ .id = h(14), .author = h(201), .at = 31000, .json = "{\"t\":\"channel_edit\",\"id\":\"a\",\"name\":\"mine\",\"pause\":0}" },
+    .{ .id = h(15), .author = h(201), .at = 32000, .json = "{\"t\":\"channel_delete\",\"id\":\"a\"}" },
+    .{ .id = h(16), .author = h(202), .at = 33000, .json = "{\"t\":\"channel_delete\",\"id\":\"b\"}" },
+};
+
+test "the owner can rename, slow down and delete channels" {
+    for (0..tools.len) |turn| {
+        var s: Space = .{ .id = h(0), .peer = null, .given_name = "", .proven = h(202) };
+        for (0..tools.len) |i| {
+            const e = tools[(i * 5 + turn) % tools.len];
+            s.add(e.id, e.author, e.at, e.json);
+        }
+        s.build();
+        try testing.expectEqual(1, s.categories.items[0].channels.items.len);
+        const ch = s.channel("a").?;
+        try testing.expectEqualStrings("lobby", ch.name);
+        try testing.expectEqual(10, ch.pause);
+        try testing.expectEqual(7, ch.messages.len);
+        for (ch.messages, "1234567") |m, want| try testing.expectEqualStrings(&.{want}, m.text);
+        try testing.expectEqual(4000, s.wait("a", h(201), 36000));
+        try testing.expectEqual(0, s.wait("a", h(201), 40000));
+        try testing.expectEqual(0, s.wait("a", h(202), 30004));
+        try testing.expectEqual(0, s.wait("b", h(201), 30004));
+        // Without proof nobody is the owner.
+        s.proven = null;
+        s.build();
+        try testing.expectEqual(2, s.categories.items[0].channels.items.len);
+        try testing.expectEqualStrings("general", s.channel("a").?.name);
+    }
+}
+
 test "malformed bodies are ignored" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    for ([_][]const u8{ "", "null", "[]", "{\"t\":\"msg\"}", "{\"t\":\"msg\",\"text\":5}", "{\"t\":\"msg\",\"text\":\"a\",\"channel\":\"../x\"}", "{\"t\":\"edit\",\"target\":\"1\",\"text\":\"a\"}", "{\"t\":\"zzz\"}", "{\"t\":\"profile\",\"name\":\"a b\",\"bio\":\"\"}", "{\"t\":\"msg\",\"text\":\"a\\u0007\"}" }) |bad|
+    for ([_][]const u8{ "", "null", "[]", "{\"t\":\"msg\"}", "{\"t\":\"msg\",\"text\":5}", "{\"t\":\"msg\",\"text\":\"a\",\"channel\":\"../x\"}", "{\"t\":\"edit\",\"target\":\"1\",\"text\":\"a\"}", "{\"t\":\"zzz\"}", "{\"t\":\"channel_edit\",\"id\":\"a\",\"name\":\"x\",\"pause\":21601}", "{\"t\":\"channel_edit\",\"id\":\"a\",\"name\":\"x\",\"pause\":-1}", "{\"t\":\"channel_edit\",\"id\":\"a\"}", "{\"t\":\"channel_delete\"}", "{\"t\":\"profile\",\"name\":\"a b\",\"bio\":\"\"}", "{\"t\":\"msg\",\"text\":\"a\\u0007\"}" }) |bad|
         try testing.expect(readBody(arena.allocator(), bad) == null);
     const long = "{\"t\":\"msg\",\"text\":\"" ++ @as([5000]u8, @splat('a')) ++ "\"}";
     try testing.expect(readBody(arena.allocator(), long) == null);

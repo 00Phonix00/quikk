@@ -16,11 +16,14 @@ const help =
     \\  --data <folder>       Where to keep its files
     \\  --storage <MB>        Most disk space for waiting messages (4096)
     \\  --relay <host:port>   Another relay to connect to; can be given more than once
+    \\  --update              Install new versions by itself (Linux only, off otherwise)
+    \\  --version             Show the version
     \\  --help                Show this
     \\
     \\It uses internet traffic in both directions, about 100 MB an hour for a call between
     \\two people, and disk space for messages to people who are offline.
-    \\Other relays list its address publicly.
+    \\Other relays list its address publicly. With --update it asks GitHub for signed news
+    \\every 15 minutes, passes it on, and keeps the new version with its other files.
     \\
 ;
 
@@ -60,6 +63,7 @@ pub fn run(args: []const [:0]const u8) !void {
     var data: ?[]const u8 = null;
     var storage: u64 = 4096;
     var relays: std.ArrayList([]const u8) = .empty;
+    var updates = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const name = args[i];
@@ -67,6 +71,11 @@ pub fn run(args: []const [:0]const u8) !void {
         if (std.mem.eql(u8, name, "--help")) {
             print("{s}", .{help});
             return;
+        }
+        if (std.mem.eql(u8, name, "--update")) {
+            if (builtin.os.tag != .linux) fail("--update works on Linux only.", .{});
+            updates = true;
+            continue;
         }
         const known = for ([_][]const u8{ "--port", "--data", "--storage", "--relay" }) |x| {
             if (std.mem.eql(u8, name, x)) break true;
@@ -91,6 +100,11 @@ pub fn run(args: []const [:0]const u8) !void {
     const folder = data orelse try dataFolder();
     // The folders above it may not exist on a fresh server.
     sys.makeParents(folder);
+    if (updates) {
+        sys.makeDir(folder) catch {};
+        // Does not come back if there is a newer version to run.
+        core.update.handOver(folder, args) catch |e| print("Running version " ++ core.update.version ++ ", because the newer one in {s} does not work ({t}).", .{ folder, e });
+    }
     const node = core.node.Node.start(.{ .dir = folder, .port = port, .guests = 1000, .mail_limit = storage << 20, .direct = true, .relay = true, .only_relay = true, .emit = quiet }) catch |e| switch (e) {
         error.Locked => fail("The files in {s} belong to an account whose key is in a keychain. Choose another folder with --data.", .{folder}),
         error.PortInUse => fail("Port {d} is already in use. Choose another with --port.", .{port}),
@@ -102,7 +116,12 @@ pub fn run(args: []const [:0]const u8) !void {
         _ = std.c.sigaction(.TERM, &action, null);
         _ = std.c.sigaction(.INT, &action, null);
     }
-    print("Quikk relay started on port {d}. Its files are in {s}.", .{ node.port, folder });
+    print("Quikk relay " ++ core.update.version ++ " started on port {d}. Its files are in {s}.", .{ node.port, folder });
+    if (updates) {
+        given = args;
+        core.update.restart = startLatest;
+        core.update.set(true, 15);
+    }
     for (relays.items) |x| {
         const json = try std.json.Stringify.valueAlloc(gpa, .{ .value = x }, .{});
         defer gpa.free(json);
@@ -111,6 +130,16 @@ pub fn run(args: []const [:0]const u8) !void {
         _ = node.call(arena.allocator(), "relay", json) catch |e| print("Could not use the relay {s} ({t}).", .{ x, e });
     }
     watch(node);
+}
+
+var given: []const [:0]const u8 = &.{};
+fn startLatest(_: []const u8) void {
+    print("Installed a new version. Starting it now.", .{});
+    core.update.becomeLatest(given) catch |e| {
+        print("Could not start it ({t}).", .{e});
+        // Whatever watches over us starts us again, and then the new one.
+        std.process.exit(1);
+    };
 }
 
 /// Says when something changes that its owner would want to know.
@@ -134,6 +163,7 @@ fn watch(node: *core.node.Node) noreturn {
             .unknown => {},
         };
         reach = now;
+        if (seconds == 60) core.update.works();
         if (seconds == 15 and links == 0)
             print("No other relay is connected, so it can't tell whether port {d} is open. Name one with --relay <host:port>.", .{node.port});
         if (seconds % 60 == 0 and guests != people) {

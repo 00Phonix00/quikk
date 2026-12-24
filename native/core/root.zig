@@ -12,4 +12,5 @@ pub const rules = @import("rules.zig");
 pub const codec = @import("codec.zig");
 pub const voice = @import("voice.zig");
 pub const screen = @import("screen.zig");
+pub const update = @import("update.zig");
 pub const node = @import("node.zig");

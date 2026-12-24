@@ -64,17 +64,25 @@ pub fn day(ms: i64) []const u8 {
     return husk.date(app.arena(), ms, "EEEEMMMMd");
 }
 
+/// How long people wait between messages, if they do.
+fn pauseNote() []const u8 {
+    const ch = app.channelHere() orelse return "";
+    if (ch.pause == 0) return "";
+    const n, const unit = if (ch.pause % 3600 == 0) .{ ch.pause / 3600, "hour" } else if (ch.pause % 60 == 0) .{ ch.pause / 60, "minute" } else .{ ch.pause, "second" };
+    return std.fmt.allocPrint(app.arena(), "One message every {d} {s}{s}", .{ n, unit, if (n == 1) "" else "s" }) catch "";
+}
+
 pub fn draw(u: *Ui, r: Rect, place: app.Place) void {
     const peer = if (place.peer) |p| app.model.person(p) else null;
     const title = if (peer) |p| p.name else if (app.channelHere()) |c| c.name else "";
-    kit.topBar(u, r, if (peer != null) icons.at_sign else icons.hash, title, if (peer) |p| p.bio else "", 130);
+    kit.topBar(u, r, if (peer != null) icons.at_sign else icons.hash, title, if (peer) |p| p.bio else pauseNote(), 130);
     const by = r.y + 10.5;
     const right = r.right() - 12;
     const search: Rect = .{ .x = right - 110, .y = by, .w = 34, .h = 34 };
     const pins: Rect = .{ .x = right - 72, .y = by, .w = 34, .h = 34 };
     const kind = if (app.popover) |p| std.meta.activeTag(p.kind) else null;
-    if (kit.iconButton(u, id(.{"search"}), "Search messages", icons.search, search, .{ .size = 19, .pressed = kind == .search })) app.popover = .{ .kind = .search, .anchor = search };
-    if (kit.iconButton(u, id(.{"pins"}), "Pinned messages", icons.pin, pins, .{ .size = 19, .pressed = kind == .pins })) app.popover = .{ .kind = .pins, .anchor = pins };
+    if (kit.iconButton(u, id(.{"search"}), "Search messages", icons.search, search, .{ .size = 19, .pressed = kind == .search })) app.pop(.search, search);
+    if (kit.iconButton(u, id(.{"pins"}), "Pinned messages", icons.pin, pins, .{ .size = 19, .pressed = kind == .pins })) app.pop(.pins, pins);
     if (kit.iconButton(u, id(.{"toggle-members"}), "Members", icons.users, .{ .x = right - 34, .y = by, .w = 34, .h = 34 }, .{ .size = 19, .pressed = app.members_open })) app.members_open = !app.members_open;
 
     app.markRead(place);
@@ -240,7 +248,7 @@ fn item(u: *Ui, m: *Message, x: f32, top: f32, w: f32, drawing: bool, hover: boo
             _ = u.label(kit.strong, author.name, cx, y, kit.line_height, nw, kit.c.text);
             if (n.hover) u.c.rect(.{ .x = cx, .y = y + 18, .w = nw, .h = 1 }, kit.c.text);
             if (u.asked(b.hover or n.hover)) menu.open(u, .{ .person = m.author });
-            if (b.clicked or n.clicked) app.popover = .{ .kind = .{ .profile = m.author }, .anchor = if (b.clicked) face else name };
+            if (b.clicked or n.clicked) app.pop(.{ .profile = m.author }, if (b.clicked) face else name);
             var tx = cx + nw + 9;
             tx += u.label(text(12, 400), clock(m.at), tx, y + 1, kit.line_height, 100, kit.c.muted) + 9;
             if (m.pinned) {
@@ -385,7 +393,7 @@ fn toolbar(u: *Ui, m: *Message, right: f32, y: f32) void {
 pub const Tool = enum { react, reply, pin, copy, edit, delete };
 pub fn doTo(u: *Ui, m: *Message, tool: Tool, r: Rect) void {
     switch (tool) {
-        .react => app.popover = .{ .kind = .{ .emoji = m.id }, .anchor = r },
+        .react => app.pop(.{ .emoji = m.id }, r),
         .reply => {
             app.reply_to = m.id;
             u.focus = 0;
@@ -448,16 +456,25 @@ fn composer(u: *Ui, r: Rect, key: u64, buf: *kit.Buffer, field_h: f32, title: []
     const full = std.mem.trim(u8, buf.items, " \n\t").len > 0;
     const by = box.bottom() - 43;
     const smile: Rect = .{ .x = box.right() - 85, .y = by, .w = 36, .h = 36 };
-    if (kit.iconButton(u, id(.{"emoji"}), "Emoji", icons.smile, smile, .{ .size = 21 })) app.popover = .{ .kind = .{ .emoji = null }, .anchor = smile };
+    if (kit.iconButton(u, id(.{"emoji"}), "Emoji", icons.smile, smile, .{ .size = 21 })) app.pop(.{ .emoji = null }, smile);
     const go: Rect = .{ .x = box.right() - 43, .y = by, .w = 36, .h = 36 };
     var sent = false;
-    if (full) {
+    const left = app.toWait();
+    if (left > 0) {
+        const s = @divTrunc(left + 999, 1000);
+        const label = (if (s < 60) std.fmt.allocPrint(app.arena(), "{d}s", .{s}) else if (s < 3600) std.fmt.allocPrint(app.arena(), "{d}:{d:0>2}", .{ @divTrunc(s, 60), @as(u64, @intCast(@mod(s, 60))) }) else std.fmt.allocPrint(app.arena(), "{d}h {d}m", .{ @divTrunc(s, 3600), @divTrunc(@mod(s, 3600), 60) })) catch "";
+        const style = text(13, 650);
+        const b = u.button(id(.{"wait"}), "You can write again soon", go);
+        u.tooltip(b, go, "You can write again soon");
+        _ = u.label(style, label, go.x + (go.w - u.t.width(style, label)) / 2, go.y, go.h, 60, kit.c.muted);
+        husk.redrawIn(@intCast(@mod(left - 1, 1000) + 1));
+    } else if (full) {
         const b = u.button(id(.{"send"}), "Send message", go);
         u.c.round(go, 9, kit.c.accent);
         u.tooltip(b, go, "Send message");
         sent = b.clicked;
     }
-    kit.icon(u, icons.send_horizontal, go.x + 8.5, go.y + 8.5, 19, if (full) kit.c.ink else kit.c.muted.fade(0.5));
+    if (left == 0) kit.icon(u, icons.send_horizontal, go.x + 8.5, go.y + 8.5, 19, if (full) kit.c.ink else kit.c.muted.fade(0.5));
 
     if (f.focused and !app.covered()) if (suggest(u, r, buf, e)) return;
     if ((f.submit or sent) and full) {

@@ -70,14 +70,24 @@ pub fn cut(s: Socket) void {
     } else _ = c.shutdown(s, 2);
 }
 
+extern "kernel32" fn SetHandleInformation(h: *anyopaque, mask: u32, flags: u32) callconv(.winapi) c_int;
+/// Programs that we start don't get our connections.
+fn ours(s: Socket) Socket {
+    if (windows) {
+        const inherit = 1;
+        _ = SetHandleInformation(@ptrFromInt(s), inherit, 0);
+    } else _ = fcntl(s, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+    return s;
+}
+
 fn make() !Socket {
     if (windows) {
         ws.begin();
         const s = ws.socket(2, 1, 0);
-        return if (s == none) error.SocketFailed else s;
+        return if (s == none) error.SocketFailed else ours(s);
     }
     const s = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
-    return if (s < 0) error.SocketFailed else s;
+    return if (s < 0) error.SocketFailed else ours(s);
 }
 
 const Option = enum { read_wait, write_wait, send_room, receive_room, no_delay, no_signal, reuse };
@@ -157,7 +167,7 @@ pub fn accept(s: Socket) !struct { fd: Socket, ip: [4]u8, port: u16 } {
         if (got < 0) return error.AcceptFailed;
         break :blk got;
     };
-    return .{ .fd = got, .ip = a.ip, .port = std.mem.bigToNative(u16, a.port) };
+    return .{ .fd = ours(got), .ip = a.ip, .port = std.mem.bigToNative(u16, a.port) };
 }
 
 /// Every IPv4 address of a host, up to the size of `out`.

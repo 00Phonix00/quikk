@@ -8,6 +8,7 @@ const disk = @import("disk.zig");
 const keys = @import("keys.zig");
 const relay = @import("relay.zig");
 const mail = @import("mail.zig");
+const update = @import("update.zig");
 const rules = @import("rules.zig");
 const Chain = @import("chain.zig").Chain;
 const screen = @import("screen.zig");
@@ -464,6 +465,8 @@ pub const Node = struct {
             .codes = .new(sys.now()),
         };
         n.guests = o.guests;
+        only = n;
+        update.spread = spreadNews;
         n.direct = o.direct;
         try relay.init(n);
         n.only_relay = o.only_relay;
@@ -905,6 +908,18 @@ pub const Node = struct {
         const text = toJson(gpa, v) catch return;
         defer gpa.free(text);
         for (n.peers.items) |p| if (p.ready) p.link.send(text);
+    }
+
+    /// News of a version came from GitHub. Runs on the thread of the updater.
+    fn spreadNews(text: []const u8) void {
+        const n = only orelse return;
+        n.lock.lock();
+        defer n.lock.unlock();
+        n.passOn(text, null);
+    }
+    var only: ?*Node = null;
+    fn passOn(n: *Node, text: []const u8, except: ?*Peer) void {
+        for (n.peers.items) |p| if (p != except and p.ready) send(p, .{ .t = "release", .data = text });
     }
 
     fn shareEvent(n: *Node, e: Event, except: ?*Peer) void {
@@ -1355,6 +1370,11 @@ pub const Node = struct {
         const known = if (p.network) null else n.people.getPtr(id);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
+        // Before anything else, so that it also reaches versions that we can't talk to.
+        if (update.current()) |news| {
+            defer gpa.free(news);
+            send(p, .{ .t = "release", .data = news });
+        }
         send(p, .{
             .t = "hello",
             .v = protocol,
@@ -1395,10 +1415,16 @@ pub const Node = struct {
         if (text.len > 0 and text[0] == sound_mark) return n.listen(p, text[1..]);
         if (text.len > 0 and text[0] == screen.mark) return screen.take(n, p, text);
         const w = try std.json.parseFromSliceLeaky(Wire, a, text, .{ .ignore_unknown_fields = true });
-        if (!p.ready and !eql(w.t, "hello")) return error.ExpectedHello;
+        if (!p.ready and !eql(w.t, "hello") and !eql(w.t, "release")) return error.ExpectedHello;
 
         n.lock.lock();
         defer n.lock.unlock();
+        if (eql(w.t, "release")) {
+            // Signed by somebody else is no reason to hang up. The key may have changed since.
+            const fresh = update.hear(w.data) catch return;
+            if (fresh) n.passOn(w.data, p);
+            return;
+        }
         if (eql(w.t, "hello")) {
             if (p.ready) return error.UnexpectedHello;
             if (w.v != protocol) return error.OtherVersion;

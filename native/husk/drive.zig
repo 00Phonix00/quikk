@@ -2,6 +2,7 @@
 const std = @import("std");
 const sys = @import("core").sys;
 const ui = @import("ui.zig");
+const owner = @import("owner.zig");
 const gpa = std.heap.c_allocator;
 
 pub fn Driver(comptime back: type) type {
@@ -100,6 +101,8 @@ pub fn Driver(comptime back: type) type {
             } else if (eq(u8, cmd, "sounds")) {
                 defer played.clearRetainingCapacity();
                 return answer(.{ .played = played.items });
+            } else if (eq(u8, cmd, "owner")) {
+                owner.pretend = std.meta.stringToEnum(owner.Answer, arg) orelse .no;
             } else if (eq(u8, cmd, "pick")) {
                 pick = gpa.dupe(u8, arg) catch "";
             } else if (eq(u8, cmd, "type")) {

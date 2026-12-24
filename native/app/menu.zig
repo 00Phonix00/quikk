@@ -30,7 +30,7 @@ pub fn openAt(t: Target, anchor: Rect) void {
     app.popover = .{ .kind = .{ .menu = t }, .anchor = anchor };
 }
 
-const Do = enum { profile, edit_profile, message, mention, block, copy_name, kick, ban, unban, react, reply, edit, pin, copy_text, delete, read, invite, banned, leave };
+const Do = enum { profile, edit_profile, message, mention, block, copy_name, kick, ban, unban, react, reply, edit, pin, copy_text, delete, read, invite, banned, leave, edit_channel, delete_channel };
 const Item = struct { do: Do, label: []const u8, icon: []const u8, danger: bool = false, split: bool = false };
 
 /// Whether we run this server.
@@ -78,9 +78,13 @@ fn items(t: Target) []const Item {
             add(&out, a, .{ .do = .copy_text, .label = "Copy text", .icon = icons.copy });
             if (!s.outside and app.mayDelete(m)) add(&out, a, .{ .do = .delete, .label = "Delete", .icon = icons.trash_2, .danger = true, .split = true });
         },
-        .channel => {
+        .channel => |p| {
             add(&out, a, .{ .do = .read, .label = "Mark as read", .icon = icons.check_check });
             add(&out, a, .{ .do = .copy_name, .label = "Copy name", .icon = icons.copy });
+            const s = app.model.space(p.space) orelse return out.items;
+            if (!s.isBoss(app.model.me) or s.outside) return out.items;
+            add(&out, a, .{ .do = .edit_channel, .label = "Edit channel", .icon = icons.pencil, .split = true });
+            add(&out, a, .{ .do = .delete_channel, .label = "Delete channel", .icon = icons.trash_2, .danger = true });
         },
         .server => |id| {
             const s = app.model.space(id) orelse return &.{};
@@ -162,6 +166,8 @@ fn act(u: *Ui, t: Target, do: Do, anchor: Rect) void {
         },
         .channel => |p| switch (do) {
             .read => app.markRead(p),
+            .edit_channel => dialogs.open(.{ .edit_channel = p }),
+            .delete_channel => dialogs.open(.{ .delete_channel = p }),
             .copy_name => if (app.model.space(p.space)) |s| if (s.channel(p.name())) |ch| husk.copy(ch.name),
             else => {},
         },

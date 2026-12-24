@@ -10,6 +10,7 @@ pub const canvas = @import("canvas.zig");
 pub const ui = @import("ui.zig");
 pub const capture = @import("capture.zig");
 pub const secrets = @import("secrets.zig");
+pub const owner = @import("owner.zig");
 const system = if (builtin.os.tag == .macos and !options.portable) @import("mac.zig") else @import("desk.zig");
 
 pub const Options = struct {

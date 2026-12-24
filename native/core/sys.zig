@@ -22,6 +22,9 @@ const win = struct {
     extern "kernel32" fn CreateFileW(path: [*:0]const u16, access: u32, share: u32, security: ?*anyopaque, how: u32, flags: u32, like: ?Handle) callconv(.winapi) Handle;
     extern "kernel32" fn CreateDirectoryW(path: [*:0]const u16, security: ?*anyopaque) callconv(.winapi) c_int;
     extern "kernel32" fn CloseHandle(h: Handle) callconv(.winapi) c_int;
+    extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+    extern "kernel32" fn OpenProcess(access: u32, inherit: c_int, id: u32) callconv(.winapi) ?Handle;
+    extern "kernel32" fn WaitForSingleObject(h: Handle, ms: u32) callconv(.winapi) u32;
     extern "kernel32" fn ReadFile(h: Handle, buf: [*]u8, len: u32, got: *u32, o: ?*Overlapped) callconv(.winapi) c_int;
     extern "kernel32" fn WriteFile(h: Handle, buf: [*]const u8, len: u32, put: *u32, o: ?*Overlapped) callconv(.winapi) c_int;
     extern "kernel32" fn SetFilePointerEx(h: Handle, to: i64, now: ?*i64, from: u32) callconv(.winapi) c_int;
@@ -223,6 +226,33 @@ pub fn unlink(path: []const u8) void {
     const z = gpa.dupeSentinel(u8, path, 0) catch return;
     defer gpa.free(z);
     _ = c.unlink(z);
+}
+
+/// Lets a file run as a program.
+pub fn allowRunning(path: []const u8) void {
+    if (windows) return;
+    const z = gpa.dupeSentinel(u8, path, 0) catch return;
+    defer gpa.free(z);
+    _ = chmod(z, 0o755);
+}
+pub fn processId() u32 {
+    return if (windows) win.GetCurrentProcessId() else @intCast(c.getpid());
+}
+/// Waits a little for another program to end.
+pub fn waitFor(id: u32) void {
+    if (windows) {
+        const synchronize = 0x100000;
+        const h = win.OpenProcess(synchronize, 0, id) orelse return;
+        defer _ = win.CloseHandle(h);
+        _ = win.WaitForSingleObject(h, 10_000);
+        return;
+    }
+    const pid = std.math.cast(c.pid_t, id) orelse return;
+    if (pid <= 1) return;
+    for (0..100) |_| {
+        if (c.kill(pid, @fromBackingInt(0)) != 0) return;
+        sleepMs(100);
+    }
 }
 
 pub fn makeDir(path: []const u8) !void {

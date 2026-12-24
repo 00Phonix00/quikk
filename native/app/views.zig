@@ -202,7 +202,7 @@ fn channels(u: *Ui, r: Rect, s: *models.Space) void {
                         const b = u.button(id(.{ "talker", &who.id }), std.fmt.allocPrint(app.arena(), "{s}, in voice", .{who.name}) catch "", line);
                         if (b.hover) u.c.round(line, 8, kit.hoverColor());
                         if (u.asked(b.hover)) menu.open(u, .{ .person = who.id });
-                        if (b.clicked) app.popover = .{ .kind = .{ .profile = who.id }, .anchor = line };
+                        if (b.clicked) app.pop(.{ .profile = who.id }, line);
                         kit.avatar(u, who, x + 34, y + 4, 22, .{ .me = same(who.id, app.model.me) });
                         const talks = app.speaking(who.id);
                         if (talks) u.c.border(.{ .x = x + 32, .y = y + 2, .w = 26, .h = 26 }, @splat(9), 1.5, kit.c.online);
@@ -240,7 +240,7 @@ fn userPanel(u: *Ui, r: Rect) void {
     kit.avatar(u, me, face.x, face.y, 34, .{ .me = true, .under = kit.c.rail, .hover = b.hover, .key = k });
     _ = u.label(text(14, 700), me.name, face.x + 44, y + 8, 17.5, 86, kit.c.text);
     _ = u.label(text(13, 400), app.tagOf(me), face.x + 44, y + 25.5, 16.25, 86, kit.c.muted);
-    if (b.clicked) app.popover = .{ .kind = .{ .profile = me.id }, .anchor = face };
+    if (b.clicked) app.pop(.{ .profile = me.id }, face);
     var x = r.right() - 98;
     if (kit.iconButton(u, id(.{"mute"}), if (app.muted) "Unmute" else "Mute", if (app.muted) icons.mic_off else icons.mic, .{ .x = x, .y = y + 8, .w = 30, .h = 34 }, .{ .off = app.muted })) app.toggleMute();
     x += 30;
@@ -258,6 +258,8 @@ pub fn main(u: *Ui, r: Rect) void {
     if (app.server) |s| {
         const name = if (app.model.space(s)) |x| x.name else "";
         kit.topBar(u, r, icons.hash, name, "", 0);
+        const loaded = if (app.model.space(s)) |x| x.categories.items.len > 0 else false;
+        if (loaded) return centered(u, r, "No channels", "Create one with the plus on the left.");
         return centered(u, r, "Looking for members", "Channels and messages appear as soon as somebody from this server is online.");
     }
     friends(u, r);
@@ -422,7 +424,7 @@ fn voice(u: *Ui, r: Rect, ch: *models.Channel, p: app.Place) void {
             };
         }
         if (u.asked(b.hover)) menu.open(u, .{ .person = who.id });
-        if (b.clicked) app.popover = .{ .kind = .{ .profile = who.id }, .anchor = box };
+        if (b.clicked) app.pop(.{ .profile = who.id }, box);
     }
     u.endScroll(key, stage, content);
     // Mute, deafen and leave are in the panel at the bottom left, on every page.
@@ -469,7 +471,7 @@ pub fn members(u: *Ui, r: Rect) void {
                 kit.avatar(u, p, x + 8, y + 6, 34, .{ .me = same(p.id, app.model.me), .under = kit.c.side, .dim = away, .hover = b.hover, .key = k });
                 _ = u.label(text(15, 600), p.name, x + 54, y, 46, w - 62, kit.c.text.fade(if (away) 0.6 else 1));
                 if (u.asked(b.hover)) menu.open(u, .{ .person = p.id });
-                if (b.clicked) app.popover = .{ .kind = .{ .profile = p.id }, .anchor = box };
+                if (b.clicked) app.pop(.{ .profile = p.id }, box);
             }
             y += 46;
         }

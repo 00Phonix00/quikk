@@ -55,6 +55,13 @@ try {
   }
   await until('relaying is offered', async () => (await a.has('No thanks')) && (await b.has('No thanks')))
   await a.click('No thanks'); await b.click('No thanks')
+  await a.click('Your profile')
+  check('a click opens my card', await a.has('More'))
+  await a.click('Your profile')
+  check('the next one closes it', !(await a.has('More')))
+  await a.click('Your profile')
+  check('and it opens again', await a.has('More'))
+  await a.click('Your profile')
 
   await a.click('Create a server'); await a.type('Night Shift'); await a.click('Create server')
   await until('the server opens', () => a.sees('#general'))

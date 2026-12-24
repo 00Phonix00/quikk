@@ -64,11 +64,12 @@ pub const Place = struct {
 };
 
 pub const Popover = struct {
-    kind: union(enum) { profile: Hash, emoji: ?Hash, search, pins, menu: menu.Target },
+    pub const Kind = union(enum) { profile: Hash, emoji: ?Hash, search, pins, menu: menu.Target };
+    kind: Kind,
     anchor: kit.Rect,
     fresh: bool = true,
 };
-pub const Dialog = union(enum) { welcome, restore, unlock, relay, switcher, friend, server, invite: Hash, banned: Hash, leave: Hash, remove: struct { space: Hash, who: Hash, ban: bool }, channel: struct { space: Hash, category: []const u8 } };
+pub const Dialog = union(enum) { welcome, restore, unlock, relay, switcher, friend, server, invite: Hash, banned: Hash, leave: Hash, remove: struct { space: Hash, who: Hash, ban: bool }, channel: struct { space: Hash, category: []const u8 }, edit_channel: Place, delete_channel: Place, updates, words };
 
 pub var server: ?Hash = null;
 pub var place: ?Place = null;
@@ -93,6 +94,8 @@ pub var my_name: []const u8 = "";
 pub var my_bio: []const u8 = "";
 pub var my_picture: []const u8 = "";
 pub var light = false;
+/// Whether Quikk keeps itself up to date. Null until somebody has said.
+pub var updates: ?bool = null;
 var last_read: std.StringArrayHashMapUnmanaged(i64) = .empty;
 var opened: std.AutoArrayHashMapUnmanaged(Hash, void) = .empty;
 
@@ -104,6 +107,7 @@ const Prefs = struct {
     bio: []const u8 = "",
     picture: []const u8 = "",
     sounds: []const u8 = "normal",
+    updates: ?bool = null,
     lastRead: std.json.ArrayHashMap(i64) = .{},
     opened: []const []const u8 = &.{},
     blocked: []const []const u8 = &.{},
@@ -208,11 +212,15 @@ fn start(n: *core.node.Node) void {
         if (core.names.valid(p.name)) my_name = p.name;
         my_bio = p.bio;
         my_picture = p.picture;
+        updates = p.updates;
         last_read = p.lastRead.map;
         for (p.opened) |x| opened.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
         for (p.blocked) |x| models.blocked.put(gpa, core.sys.unhex(32, x) catch continue, {}) catch {};
         hushBlocked();
     } else |_| {}
+    core.update.changed = &husk.redraw;
+    obstacle = core.update.obstacle();
+    if (updates == true and obstacle == null) core.update.set(true, 0);
     if (my_name.len == 0) dialogs.open(.welcome);
 }
 
@@ -222,7 +230,7 @@ fn save() void {
     for (opened.keys()) |k| ids.append(a, a.dupe(u8, &std.fmt.bytesToHex(k, .lower)) catch return) catch return;
     var no: std.ArrayList([]const u8) = .empty;
     for (models.blocked.keys()) |k| no.append(a, hexOf(k)) catch return;
-    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .picture = my_picture, .sounds = @tagName(sounds.volume), .lastRead = .{ .map = last_read }, .opened = ids.items };
+    const p: Prefs = .{ .blocked = no.items, .theme = if (light) "light" else "dark", .name = my_name, .bio = my_bio, .picture = my_picture, .sounds = @tagName(sounds.volume), .updates = updates, .lastRead = .{ .map = last_read }, .opened = ids.items };
     _ = run("prefs", .{ .value = json(p) });
 }
 
@@ -232,11 +240,32 @@ var asked_to_relay = false;
 
 /// Offers to help others connect, once we know this computer can.
 fn maybeAsk() void {
+    if (updates == null and obstacle == null and my_name.len > 0 and settings == null and !covered() and !writing()) return dialogs.open(.updates);
     if (asked_to_relay or model.offer != null or model.reach != .open or my_name.len == 0 or settings != null or covered()) return;
-    // Not in the middle of a sentence.
-    if (place) |p| if (drafts.get(p.key())) |d| if (d.items.len > 0) return;
+    if (writing()) return;
     asked_to_relay = true;
     dialogs.open(.relay);
+}
+/// Nobody is asked anything in the middle of a sentence.
+fn writing() bool {
+    const p = place orelse return false;
+    const d = drafts.get(p.key()) orelse return false;
+    return d.items.len > 0;
+}
+/// Why this copy of Quikk can't replace itself, if it can't.
+pub var obstacle: ?anyerror = null;
+pub fn setUpdates(on: bool) void {
+    updates = on;
+    core.update.set(on, 0);
+    save();
+}
+/// Closes Quikk and opens the version that was installed.
+pub fn restart() void {
+    core.update.startAgain() catch |e| {
+        notice = explain(e);
+        return;
+    };
+    std.process.exit(0);
 }
 pub fn setRelaying(on: bool) void {
     _ = run("offer", .{ .value = if (on) "on" else "off" });
@@ -269,17 +298,32 @@ pub fn draw(u: *Ui) void {
     if (popover != null) dialogs.drawPopover(u);
     if (dialog != null) dialogs.draw(u);
     if (notice.len > 0) dialogs.drawNotice(u);
+    // The click is over.
+    if (u.released) just_closed = null;
 }
 
 /// Whether anything is open above the page.
 pub fn covered() bool {
     return popover != null or dialog != null;
 }
+/// The one that closed because the mouse button went down somewhere else.
+var just_closed: ?Popover = null;
+pub fn pressOutside(u: *Ui) void {
+    just_closed = popover;
+    closePopover(u);
+}
+/// Opens something small beside what was clicked, or closes it if it was open.
+pub fn pop(kind: Popover.Kind, anchor: kit.Rect) void {
+    if (just_closed) |x| if (std.meta.eql(x.kind, kind) and std.meta.eql(x.anchor, anchor)) return;
+    popover = .{ .kind = kind, .anchor = anchor };
+}
 pub fn closePopover(u: *Ui) void {
     popover = null;
     u.focus = 0;
 }
 pub fn closeDialog(u: *Ui) void {
+    // Closing it is an answer too, so that nobody is asked twice.
+    if (dialog != null and dialog.? == .updates and updates == null) setUpdates(false);
     dialog = null;
     u.focus = 0;
 }
@@ -290,8 +334,10 @@ fn sync() void {
     chat.forget();
     if (server) |s| if (model.space(s) == null) openHome();
     if (voice) |v| if (model.space(v.space)) |s| {
-        if (s.outside) leaveVoice();
+        if (s.outside or s.channel(v.name()) == null) leaveVoice();
     } else leaveVoice();
+    // The channel we were in was deleted.
+    if (place != null and place.?.peer == null and server != null and channelHere() == null) place = null;
     // Being in a space means introducing yourself in it.
     if (my_name.len > 0) for (model.spaces.items) |s| {
         if (s.outside) continue;
@@ -322,6 +368,12 @@ pub fn explain(e: anyerror) []const u8 {
         error.HandleTaken => "Somebody already has that name and number.",
         error.BadAddress => "Write it like example.org:47110.",
         error.Removed => "You are no longer in this server.",
+        error.NotInstalled => "This copy of Quikk can't update itself. Get new versions from the download page.",
+        error.NotMoved => "Move Quikk to your Applications folder first, then open it from there.",
+        error.NotAllowed => "Quikk may not replace itself where it is. " ++ if (@import("builtin").os.tag == .macos) "Move it to your Applications folder, or allow it in System Settings, under Privacy & Security, App Management." else "Move it to a folder of your own.",
+        error.NotSigned, error.BadNews, error.WrongFile, error.NoKey => "The update did not match its signature, so it was not installed.",
+        error.DoesNotRun => "The new version does not start on this computer, so you still have the one from before.",
+        error.NotForThisSystem => "There is no new version for this kind of computer.",
         error.NotTheOwner => "Only the owner can do that.",
         error.TooLong => "That is too long to send.",
         error.UnknownWord => "One of these is not a recovery word. Check the spelling.",
@@ -535,11 +587,25 @@ pub fn openDirect(peer: Hash) void {
 
 pub fn send(text: []const u8) bool {
     const p = place orelse return false;
+    if (toWait() > 0) return false;
     const reply: ?[]const u8 = if (reply_to) |r| hexOf(r) else null;
     if (!postHere(.{ .t = "msg", .text = text, .channel = if (p.peer == null) @as(?[]const u8, p.name()) else null, .reply = reply })) return false;
     reply_to = null;
     chat.toEnd();
     return true;
+}
+/// How many milliseconds until we may write here again.
+pub fn toWait() i64 {
+    const p = place orelse return 0;
+    if (p.peer != null) return 0;
+    const s = here() orelse return 0;
+    return s.wait(p.name(), model.me, core.sys.now());
+}
+pub fn editChannel(p: Place, name: []const u8, pause: u32) void {
+    if (post(p.space, .{ .t = "channel_edit", .id = p.name(), .name = name, .pause = pause })) sync();
+}
+pub fn deleteChannel(p: Place) void {
+    if (post(p.space, .{ .t = "channel_delete", .id = p.name() })) sync();
 }
 pub fn edit(m: *const models.Message, text: []const u8) void {
     if (!std.mem.eql(u8, text, m.text)) _ = postHere(.{ .t = "edit", .target = hexOf(m.id), .text = text });

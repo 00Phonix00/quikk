@@ -20,7 +20,7 @@ const trimmed = dialogs.trimmed;
 const print = dialogs.print;
 const plural = dialogs.plural;
 
-pub const Section = enum { profile, recovery, appearance, sounds, privacy, relays };
+pub const Section = enum { profile, recovery, appearance, sounds, privacy, relays, updates };
 const sections = [_]struct { Section, []const u8, []const u8 }{
     .{ .profile, "Profile", icons.user_round },
     .{ .recovery, "Recovery", icons.key_round },
@@ -28,6 +28,7 @@ const sections = [_]struct { Section, []const u8, []const u8 }{
     .{ .sounds, "Sounds", icons.volume_2 },
     .{ .privacy, "Privacy", icons.eye_off },
     .{ .relays, "Relays", icons.waypoints },
+    .{ .updates, "Updates", icons.refresh_cw },
 };
 
 var fresh = false;
@@ -65,6 +66,11 @@ fn turn(s: Section) void {
 var showing = false;
 var copied_at: i64 = -9999;
 
+/// Called once it is clear who is asking.
+pub fn reveal() void {
+    if (app.settings == .recovery) showing = true;
+}
+
 fn recovery(u: *Ui, p: *Page) void {
     heading(u, p, "Recovery words");
     say(u, p, "These 24 words are your account. If you lose this computer, they are the only way back, and nobody can reset them for you. Write them down, or keep them in a password manager. Anybody who has them can be you.", kit.c.muted);
@@ -92,7 +98,7 @@ fn recovery(u: *Ui, p: *Page) void {
             husk.redrawIn(1620);
         }
         p.y += kit.button_height;
-    } else if (button(u, p, "Show words", .{})) showing = true;
+    } else if (button(u, p, "Show words", .{})) dialogs.open(.words);
 
     p.y += 28;
     heading(u, p, "Backup file");
@@ -156,6 +162,7 @@ pub fn page(u: *Ui, r: Rect) void {
         .sounds => sounds(u, &p),
         .privacy => privacy(u, &p),
         .relays => relays(u, &p),
+        .updates => updates(u, &p),
     }
     const h = p.y - top + 28;
     u.endScroll(key, view, content);
@@ -293,6 +300,57 @@ fn privacy(u: *Ui, p: *Page) void {
         };
     }
     say(u, p, "It helps friends reach you if you opened a port yourself.", kit.c.muted);
+}
+
+fn updates(u: *Ui, p: *Page) void {
+    const now = core.update.look();
+    say(u, p, "You have version " ++ core.update.version ++ ".", kit.c.text);
+    p.y += 28;
+    heading(u, p, "Install new versions");
+    if (app.obstacle) |why| {
+        say(u, p, app.explain(why), kit.c.muted);
+        p.y += 12;
+        if (button(u, p, "Open download page", .{})) husk.openLink(core.update.page);
+        return;
+    }
+    const on = app.updates == true;
+    var hit = false;
+    const w = kit.radio(u, id(.{"updates-off"}), "Off", p.x, p.y, !on, &hit);
+    if (hit and on) app.setUpdates(false);
+    _ = kit.radio(u, id(.{"updates-on"}), "By itself", p.x + w + 22, p.y, on, &hit);
+    if (hit and !on) app.setUpdates(true);
+    p.y += kit.line_height + 8;
+    say(u, p, "Quikk asks GitHub when it starts, and hears about new versions from the network while it is open. GitHub sees your IP address. Only versions with our signature are installed.", kit.c.muted);
+    if (@import("builtin").os.tag == .macos and app.in_keychain) {
+        p.y += 8;
+        say(u, p, "After an update, your Mac may ask whether Quikk can use its key in your keychain. Choose Always Allow.", kit.c.muted);
+    }
+    p.y += 20;
+    if (now.state == .ready) {
+        say(u, p, print("Version {s} is installed and starts the next time you open Quikk.", .{now.ready[0..now.ready_len]}), kit.c.text);
+        p.y += 12;
+        if (button(u, p, "Restart now", .{ .kind = .primary })) app.restart();
+        return;
+    }
+    if (!on) {
+        if (now.out_len > 0) say(u, p, print("Version {s} is out.", .{now.out[0..now.out_len]}), kit.c.text) else return;
+        p.y += 12;
+        if (button(u, p, "Open download page", .{})) husk.openLink(core.update.page);
+        return;
+    }
+    switch (now.state) {
+        .checking => say(u, p, "Looking for a new version.", kit.c.muted),
+        .loading => say(u, p, "Downloading a new version.", kit.c.muted),
+        .current => say(u, p, "This is the newest version.", kit.c.muted),
+        .failed => say(u, p, switch (now.problem) {
+            error.NotAllowed, error.NotSigned, error.BadNews, error.WrongFile, error.DoesNotRun, error.NotForThisSystem, error.NotMoved, error.NotInstalled => app.explain(now.problem),
+            else => "GitHub could not be reached. Quikk tries again later.",
+        }, kit.c.danger),
+        .idle, .ready => {},
+    }
+    if (now.state == .checking or now.state == .loading) return;
+    p.y += 12;
+    if (button(u, p, "Check now", .{})) core.update.checkNow();
 }
 
 fn relays(u: *Ui, p: *Page) void {
