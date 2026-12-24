@@ -108,7 +108,7 @@ fn flush(file: ?c.fd_t) void {
         var control: Control = .{ .len = @sizeOf(usize) + 8 + 4, .level = 1, .kind = 1, .fds = undefined };
         const with = done == 0 and file != null;
         if (with) control.fds[0] = file.?;
-        const m: c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &io, .iovlen = 1, .control = if (with) &control else null, .controllen = if (with) std.mem.alignForward(usize, control.len, @sizeOf(usize)) else 0, .flags = 0 };
+        const m: c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &io, .iovlen = 1, .control = if (with) &control else null, .controllen = if (with) @intCast(std.mem.alignForward(usize, control.len, @sizeOf(usize))) else 0, .flags = 0 };
         const sent = c.sendmsg(fd, &m, c.MSG.NOSIGNAL);
         if (sent <= 0) {
             broken = true;
