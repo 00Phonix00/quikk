@@ -13,7 +13,9 @@ await run(async () => {
   const [a, b] = [peer('a'), peer('b')]
   const file = (name: string) => join(a.dir, name)
   const secrets = ['Night Shift', 'the cake is', 'say nothing', (await b.state()).me]
-  const readable = () => readdirSync(a.dir).filter((f) => f !== 'identity.key').filter((f) => secrets.some((s) => readFileSync(file(f)).includes(s)))
+  // A file can be replaced while we look.
+  const content = (f: string) => { try { return readFileSync(file(f)) } catch { return Buffer.alloc(0) } }
+  const readable = () => readdirSync(a.dir).filter((f) => f !== 'identity.key').filter((f) => secrets.some((s) => content(f).includes(s)))
 
   const { space } = await a.call('create', { name: 'Night Shift' })
   await b.call('accept', { code: (await a.call('invite', { space })).code })

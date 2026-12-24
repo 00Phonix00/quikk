@@ -17,7 +17,8 @@ runs:
         cd "$RUNNER_TEMP"
         file="zig-$name-$version.$([ "$RUNNER_OS" = Windows ] && echo zip || echo tar.xz)"
         curl -fsSL --retry 4 -o "$file" "https://ziglang.org/download/$version/$file"
-        echo "$sum  $file" | shasum -a 256 -c -
+        if [ "$RUNNER_OS" = macOS ]; then check="shasum -a 256"; else check=sha256sum; fi
+        echo "$sum  $file" | $check -c -
         if [ "$RUNNER_OS" = Windows ]; then 7z x -y "$file" > /dev/null; else tar xf "$file"; fi
         folder="$RUNNER_TEMP/zig-$name-$version"
         if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$folder" >> "$GITHUB_PATH"; else echo "$folder" >> "$GITHUB_PATH"; fi
