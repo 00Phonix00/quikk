@@ -1,7 +1,7 @@
 // A relay that updates itself, and one whose new version does not work. Linux only. On a Mac it
 // runs in Docker, with alpine:3.22.
 // First: zig build install -Dtarget=<arch>-linux-musl -Dtesting=true -p <old>
-//        zig build install -Dtarget=<arch>-linux-musl -Dtesting=true -Dversion=0.2.0 -p <new>
+//        zig build install -Dtarget=<arch>-linux-musl -Dtesting=true -Dversion=9.0.0 -p <new>
 // Then: node native/test/update-relay.ts <old> <new>
 import { spawn, type ChildProcess } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
@@ -33,10 +33,10 @@ const pem = key.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string
 const hex = (key.publicKey.export({ type: 'spki', format: 'der' }) as Buffer).subarray(-32).toString('hex')
 const asset = `quikk-relay-linux-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}`
 const good = readFileSync(join(next, 'bin/quikk-test'))
-const broken = Buffer.from('#!/bin/sh\n[ "$1" = --version ] && echo "quikk 0.2.0" && exit\necho broken\nexit 1\n')
+const broken = Buffer.from('#!/bin/sh\n[ "$1" = --version ] && echo "quikk 9.0.0" && exit\necho broken\nexit 1\n')
 const files = new Map<string, Buffer | string>([
-  ['/good/release.txt', list('0.2.0', [{ name: asset, bytes: good }], pem)], [`/good/0.2.0/${asset}`, good],
-  ['/broken/release.txt', list('0.2.0', [{ name: asset, bytes: broken }], pem)], [`/broken/0.2.0/${asset}`, broken],
+  ['/good/release.txt', list('9.0.0', [{ name: asset, bytes: good }], pem)], [`/good/9.0.0/${asset}`, good],
+  ['/broken/release.txt', list('9.0.0', [{ name: asset, bytes: broken }], pem)], [`/broken/9.0.0/${asset}`, broken],
 ])
 const server = createServer((q, r) => r.writeHead(files.has(q.url!) ? 200 : 404).end(files.get(q.url!) ?? ''))
 await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
@@ -60,8 +60,8 @@ const start = (name: string, from: string, listen: number) => {
 }
 try {
   const a = start('a', 'good', 47201)
-  await until('the installed version starts', () => a.text.includes('Quikk relay 0.1.'))
-  await until('it finds a new one and becomes it', () => a.text.includes('Quikk relay 0.2.0 started on port 47201'))
+  await until('the installed version starts', () => a.text.includes('Quikk relay 0.'))
+  await until('it finds a new one and becomes it', () => a.text.includes('Quikk relay 9.0.0 started on port 47201'))
   const since = Date.now()
   check('without stopping in between', a.code === null && existsSync(join(dir, 'a', 'quikk-latest')))
   check('what was installed is untouched', readFileSync(join(dir, 'quikk')).equals(readFileSync(join(old, 'bin/quikk-test'))))
@@ -72,7 +72,7 @@ try {
     check('  and stops', b.text.includes('broken') && b.code === 1)
   }
   const b = start('b', 'broken', 47202)
-  await until('then the installed one goes on', () => b.text.includes('does not work') && b.text.includes('Quikk relay 0.1.'))
+  await until('then the installed one goes on', () => b.text.includes('does not work') && b.text.includes('Quikk relay 0.'))
   await new Promise((r) => setTimeout(r, 3000))
   check('and does not fetch it again', b.code === null && !b.text.includes('Installed a new version'))
   await until('one that keeps running counts as good', () => !existsSync(join(dir, 'a', 'quikk-latest.tries')), 70 - (Date.now() - since) / 1000)

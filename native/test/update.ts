@@ -1,7 +1,7 @@
 // Updates: asked for, never assumed, and only with the right signature. Everything comes from a
 // server on this computer, with a key made for the test.
 // First: zig build install node -Dtesting=true
-//        zig build install -Dtesting=true -Dversion=0.2.0 -p <folder>
+//        zig build install -Dtesting=true -Dversion=9.0.0 -p <folder>
 // Then: node native/test/update.ts <folder> [folder for pictures]
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
@@ -14,7 +14,7 @@ import { list } from '../../tools/release.ts'
 import { Window, until } from './drive.ts'
 
 const [, , next, shots] = process.argv
-if (!next) throw new Error('Say where version 0.2.0 is.')
+if (!next) throw new Error('Say where version 9.0.0 is.')
 if (shots) mkdirSync(shots, { recursive: true })
 const dir = mkdtempSync(join(tmpdir(), 'quikk-update-'))
 const check = (what: string, ok: boolean) => {
@@ -88,15 +88,15 @@ try {
   // Everything that must not be installed.
   const old = installed('ana')
   const refused = async (what: string, news: string, bytes: Buffer, says: string) => {
-    files.set('/release.txt', news); files.set(`/files/0.2.0/${asset}`, bytes)
+    files.set('/release.txt', news); files.set(`/files/9.0.0/${asset}`, bytes)
     await (await a.has('Check now') ? a.click('Check now') : a.click('By itself'))
     await until(what, () => a.sees(says))
     check('  and the old one stays', installed('ana') === old && readdirSync(join(dir, 'ana')).sort().join() === 'Quikk.app,data,data.sh')
   }
-  const real = list('0.2.0', [{ name: asset, bytes: good }], ours.pem)
-  await refused('news signed by somebody else is refused', list('0.2.0', [{ name: asset, bytes: good }], theirs.pem), good, 'did not match its signature')
+  const real = list('9.0.0', [{ name: asset, bytes: good }], ours.pem)
+  await refused('news signed by somebody else is refused', list('9.0.0', [{ name: asset, bytes: good }], theirs.pem), good, 'did not match its signature')
   await picture(a, '3-refused')
-  await refused('changed news is refused', real.replace('0.2.0', '0.3.0'), good, 'did not match its signature')
+  await refused('changed news is refused', real.replace('9.0.0', '9.1.0'), good, 'did not match its signature')
   await refused('no news at all is only said', '', good, 'GitHub could not be reached')
   const damaged = Buffer.from(good); damaged[damaged.length >> 1]! ^= 1
   await refused('a damaged file is refused', real, damaged, 'did not match its signature')
@@ -112,22 +112,22 @@ try {
   await refused('and one that is for other computers', list('0.2.3', [{ name: 'Quikk-other.zip', bytes: good }], ours.pem), good, 'no new version for this kind of computer')
 
   // A good one.
-  files.set('/release.txt', real); files.set(`/files/0.2.0/${asset}`, good)
+  files.set('/release.txt', real); files.set(`/files/9.0.0/${asset}`, good)
   const b = open('ben'); windows.push(b)
   await name(b, 'Ben')
   await b.click('Turn on')
   await b.click('Settings'); await b.click('Updates')
-  await until('Ben gets the new version', () => b.sees('Version 0.2.0 is installed'))
+  await until('Ben gets the new version', () => b.sees('Version 9.0.0 is installed'))
   await picture(b, '4-ready')
-  check('it is in place, with nothing left over', installed('ben') === 'quikk 0.2.0' && readdirSync(join(dir, 'ben')).sort().join() === 'Quikk.app,data,data.sh')
+  check('it is in place, with nothing left over', installed('ben') === 'quikk 9.0.0' && readdirSync(join(dir, 'ben')).sort().join() === 'Quikk.app,data,data.sh')
   check('and signed', spawnSync('codesign', ['--verify', '--deep', join(dir, 'ben', 'Quikk.app')]).status === 0)
-  check('the running one is still the old one', !(await b.sees('You have version 0.2.0.')))
+  check('the running one is still the old one', !(await b.sees('You have version 9.0.0.')))
   // The new one takes over the input and output, so the test can go on with it.
   b.child.stdin!.write('click Restart now\n')
   await pause(2500)
   await until('it restarts into the new version', () => b.has('Settings'))
   await b.click('Settings'); await b.click('Updates')
-  check('which says so', await b.sees('You have version 0.2.0.'))
+  check('which says so', await b.sees('You have version 9.0.0.'))
   await until('and is up to date', () => b.sees('This is the newest version.'))
   check('with everything still there', (await b.sees('Ben')) && !(await b.sees('Keep Quikk up to date?')))
 
@@ -154,18 +154,18 @@ try {
   await connect(c); await connect(d)
   await until('nobody has heard anything yet', async () => (await c.sees('GitHub could not be reached')) && !(await d.sees('is out')))
   const last = zip('last')
-  files.set('/release.txt', list('0.3.0', [{ name: asset, bytes: last }], ours.pem))
-  files.set(`/files/0.3.0/${asset}`, last)
+  files.set('/release.txt', list('9.1.0', [{ name: asset, bytes: last }], ours.pem))
+  files.set(`/files/9.1.0/${asset}`, last)
   await connect(a)
   const from = asked.length
   await a.click('Check now')
-  await until('Dua hears of it through the relay', () => d.sees('Version 0.3.0 is out.'))
+  await until('Dua hears of it through the relay', () => d.sees('Version 9.1.0 is out.'))
   await picture(d, '5-out')
-  await until('and Cem fetches it', async () => asked.slice(from).filter((x) => x === `/files/0.3.0/${asset}`).length === 2)
+  await until('and Cem fetches it', async () => asked.slice(from).filter((x) => x === `/files/9.1.0/${asset}`).length === 2)
   check('but nobody else does', installed('dua') === old && !existsSync(join(dir, 'dua', '.quikk-update')))
   const e = open('eli', '/nothing-here'); windows.push(e)
   await name(e, 'Eli'); await e.click('Not now'); await connect(e)
-  await until('somebody who comes later hears it from the relay', () => e.sees('Version 0.3.0 is out.'))
+  await until('somebody who comes later hears it from the relay', () => e.sees('Version 9.1.0 is out.'))
 } finally {
   for (const w of windows) { w.child.stdin?.end(); w.child.kill() }
   relay?.kill()

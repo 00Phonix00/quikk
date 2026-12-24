@@ -38,9 +38,9 @@ jobs:
       - name: Build a second version, to update to
         run: |
           case "$RUNNER_OS" in
-            macOS) .github/run.sh <<< "zig build install -Dtesting=true -Dversion=0.2.0 -p new" ;;
+            macOS) .github/run.sh <<< "zig build install -Dtesting=true -Dversion=9.0.0 -p new" ;;
             Linux) .github/run.sh <<< "zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -p old
-              zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -Dversion=0.2.0 -p new" ;;
+              zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -Dversion=9.0.0 -p new" ;;
           esac
       - name: Nodes and relays
         if: runner.os != 'Windows'
@@ -61,6 +61,7 @@ jobs:
                 node native/test/update.ts new" ;;
             Linux)
               .github/run.sh <<< "QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/channels.ts
+                QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/look.ts
                 node native/test/update-relay.ts old new" ;;
             Windows)
               .github/run.sh <<< "QUIKK_APP=$(cygpath -m "$PWD")/zig-out/bin/quikk-test.exe node native/test/channels.ts" ;;
