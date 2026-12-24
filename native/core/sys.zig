@@ -342,6 +342,15 @@ pub fn appendFile(path: []const u8, bytes: []const u8) !void {
     try writeAll(f, bytes);
 }
 
+/// Waits until a file is really on the disk.
+pub fn settleFile(path: []const u8) !void {
+    const f = try openFile(path, .{ .write = true });
+    defer closeFile(f);
+    if (windows) {
+        if (win.FlushFileBuffers(f) == 0) return error.WriteFailed;
+    } else if (c.fsync(f) != 0) return error.WriteFailed;
+}
+
 /// Holds `path` for as long as this program runs.
 pub fn lockFile(path: []const u8) !void {
     _ = openFile(path, .{ .write = true, .create = true, .alone = true }) catch return error.AlreadyRunning;

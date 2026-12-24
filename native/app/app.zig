@@ -68,7 +68,7 @@ pub const Popover = struct {
     anchor: kit.Rect,
     fresh: bool = true,
 };
-pub const Dialog = union(enum) { welcome, relay, switcher, friend, server, invite: Hash, banned: Hash, leave: Hash, remove: struct { space: Hash, who: Hash, ban: bool }, channel: struct { space: Hash, category: []const u8 } };
+pub const Dialog = union(enum) { welcome, restore, unlock, relay, switcher, friend, server, invite: Hash, banned: Hash, leave: Hash, remove: struct { space: Hash, who: Hash, ban: bool }, channel: struct { space: Hash, category: []const u8 } };
 
 pub var server: ?Hash = null;
 pub var place: ?Place = null;
@@ -109,10 +109,97 @@ const Prefs = struct {
     blocked: []const []const u8 = &.{},
 };
 
-pub fn start(n: *core.node.Node) void {
+/// Before we know whose files these are, there is no node.
+pub var gate: enum { open, new, locked } = .open;
+pub var folder: []const u8 = "";
+/// Whether the system keeps the key for us.
+pub var in_keychain = false;
+
+/// Finds out who uses this computer. Never makes a new account where there is one already.
+pub fn begin(dir: []const u8) !void {
+    folder = dir;
+    try core.keys.claim(dir);
+    core.names.ready = news;
+    switch (try core.keys.find(dir, husk.secrets.store())) {
+        .key => |key| try enter(key),
+        .locked => {
+            gate = .locked;
+            dialogs.open(.unlock);
+        },
+        .nobody => newcomer(),
+    }
+}
+/// A key of their own, which is only kept once they choose a name.
+fn newcomer() void {
+    gate = .new;
+    fresh_key = core.sys.randomBytes(32);
+    model = .{ .node = undefined, .me = (core.noise.Identity.fromSeed(fresh_key) catch unreachable).id() };
+    _ = core.names.numberNow(model.me) catch {};
+    dialogs.open(.welcome);
+}
+var fresh_key: Hash = undefined;
+fn enter(key: Hash) !void {
+    const n = try core.node.Node.start(.{ .dir = folder, .seed = key, .emit = news, .hear = hear, .see = share.see });
+    in_keychain = !core.keys.inFile(folder);
+    gate = .open;
+    dialog = null;
+    start(n);
+}
+fn keepAndEnter(key: Hash) !void {
+    _ = try core.keys.keep(folder, husk.secrets.store(), key);
+    try enter(key);
+}
+
+/// Somebody new. Returns what went wrong, if anything did.
+pub fn join(name: []const u8) ?[]const u8 {
+    // Of its own, since the field it was typed in is cleared when pages change.
+    my_name = gpa.dupe(u8, name) catch return explain(error.OutOfMemory);
+    keepAndEnter(fresh_key) catch |e| {
+        my_name = "";
+        return explain(e);
+    };
+    setProfile(my_name, my_bio);
+    return null;
+}
+/// Somebody who has been here before, on another computer. The file is optional.
+pub fn restore(typed: []const u8, file: []const u8) ?[]const u8 {
+    tryRestore(typed, file) catch |e| return explain(e);
+    return null;
+}
+fn tryRestore(typed: []const u8, file: []const u8) !void {
+    const key = try core.words.read(typed).key();
+    if (file.len > 0) {
+        var a: std.heap.ArenaAllocator = .init(gpa);
+        defer a.deinit();
+        try core.keys.restore(folder, key, try core.keys.readBackup(a.allocator(), file, key));
+    }
+    try keepAndEnter(key);
+}
+/// Opens the files that are here with the words. With none, asks the keychain again.
+pub fn unlock(typed: ?[]const u8) ?[]const u8 {
+    tryUnlock(typed) catch |e| return explain(e);
+    return null;
+}
+fn tryUnlock(typed: ?[]const u8) !void {
+    const words = typed orelse switch (try core.keys.find(folder, husk.secrets.store())) {
+        .key => |key| return enter(key),
+        else => return error.StillLocked,
+    };
+    const key = try core.words.read(words).key();
+    if (!try core.keys.fits(folder, key)) return error.SomebodyElse;
+    try keepAndEnter(key);
+}
+/// Leaves the files that are here, and begins with a new account.
+pub fn startOver() ?[]const u8 {
+    core.keys.setAside(folder) catch |e| return explain(e);
+    newcomer();
+    return null;
+}
+
+fn start(n: *core.node.Node) void {
     node = n;
     model = .{ .node = n, .me = n.me.id() };
-    core.names.ready = news;
+    stale.store(true, .release);
     _ = core.names.numberNow(model.me) catch {};
     if (std.json.parseFromSlice(Prefs, gpa, n.prefs, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })) |parsed| {
         const p = parsed.value; // kept for good
@@ -157,20 +244,22 @@ pub fn setRelaying(on: bool) void {
 
 pub fn draw(u: *Ui) void {
     _ = frame.reset(.{ .retain_with_limit = 256 << 10 });
-    if (stale.swap(false, .acq_rel)) sync();
-    share.settle();
-    sounds.settle();
-    maybeAsk();
+    if (gate == .open) {
+        if (stale.swap(false, .acq_rel)) sync();
+        share.settle();
+        sounds.settle();
+        maybeAsk();
+    }
     if (theme_shown != light) {
         kit.useTheme(u, light);
         husk.setTheme(light, kit.c.rail);
         theme_shown = light;
     }
-    if (u.is("findChat:")) {
+    if (gate == .open and u.is("findChat:")) {
         if (dialog != null and dialog.? == .switcher) closeDialog(u) else dialogs.open(.switcher);
     }
     if (popover != null and u.is("cancelOperation:")) closePopover(u);
-    if (dialog != null and u.is("cancelOperation:")) closeDialog(u);
+    if (dialog != null and gate == .open and u.is("cancelOperation:")) closeDialog(u);
     if (settings != null and u.is("cancelOperation:")) pages.close(u);
 
     u.c.rect(.{ .x = 0, .y = 0, .w = u.w, .h = u.h }, kit.c.main);
@@ -235,6 +324,16 @@ pub fn explain(e: anyerror) []const u8 {
         error.Removed => "You are no longer in this server.",
         error.NotTheOwner => "Only the owner can do that.",
         error.TooLong => "That is too long to send.",
+        error.UnknownWord => "One of these is not a recovery word. Check the spelling.",
+        error.WordsMissing => "Enter all 24 words, in order.",
+        error.WordsDoNotFit => "These words don't belong together. One may be wrong, or two may be swapped.",
+        error.SomebodyElse => "These words are for another account.",
+        error.StillLocked => "The key is still not there.",
+        error.NotABackup => "That file is not a Quikk backup.",
+        error.NotYourBackup => "These words don't open that backup.",
+        error.DamagedBackup => "That backup is damaged, so nothing was restored.",
+        error.NoBackup => "That file can't be opened.",
+        error.OpenFailed, error.WriteFailed, error.RenameFailed => "The file could not be written. Check that there is space and that you may write there.",
         error.NoRelay => "No relay is connected, so friends could not reach you. Add one in Settings, or connect directly there.",
         else => std.fmt.allocPrint(gpa, "Something went wrong ({t}).", .{e}) catch "Something went wrong.",
     };

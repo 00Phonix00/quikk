@@ -9,6 +9,7 @@ pub const testing = options.testing;
 pub const canvas = @import("canvas.zig");
 pub const ui = @import("ui.zig");
 pub const capture = @import("capture.zig");
+pub const secrets = @import("secrets.zig");
 const system = if (builtin.os.tag == .macos and !options.portable) @import("mac.zig") else @import("desk.zig");
 
 pub const Options = struct {
@@ -30,4 +31,6 @@ pub const play = system.play;
 pub const focused = system.focused;
 pub const openLink = system.openLink;
 pub const pickPicture = system.pickPicture;
+pub const pickFile = system.pickFile;
+pub const saveFile = system.saveFile;
 pub const setTheme = system.setTheme;

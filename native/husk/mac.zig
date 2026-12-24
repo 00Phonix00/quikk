@@ -230,6 +230,27 @@ pub fn openLink(link: []const u8) void {
     if (url != null) _ = msg(bool, msg(id, objc.class("NSWorkspace"), "sharedWorkspace", .{}), "openURL:", .{url});
 }
 
+/// Lets the person choose any file. Null when they change their mind.
+pub fn pickFile() ?[]const u8 {
+    if (options.testing) return gpa.dupe(u8, driver.pick) catch null;
+    const pool = objc.objc_autoreleasePoolPush();
+    defer objc.objc_autoreleasePoolPop(pool);
+    return chosen(msg(id, objc.class("NSOpenPanel"), "openPanel", .{}));
+}
+/// Lets the person say where a new file should go.
+pub fn saveFile(name: []const u8) ?[]const u8 {
+    if (options.testing) return gpa.dupe(u8, driver.pick) catch null;
+    const pool = objc.objc_autoreleasePoolPush();
+    defer objc.objc_autoreleasePoolPop(pool);
+    const panel = msg(id, objc.class("NSSavePanel"), "savePanel", .{});
+    msg(void, panel, "setNameFieldStringValue:", .{str(name)});
+    return chosen(panel);
+}
+fn chosen(panel: id) ?[]const u8 {
+    if (msg(isize, panel, "runModal", .{}) != 1) return null;
+    return gpa.dupe(u8, objc.text(msg(id, msg(id, panel, "URL", .{}), "path", .{}))) catch null;
+}
+
 /// Lets the person choose a picture of their own, and gives its middle as a square.
 /// Returns null when they change their mind.
 pub fn pickPicture(comptime side: usize) error{Unreadable}!?[]const u32 {

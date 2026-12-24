@@ -37,7 +37,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "options", .module = options_module }, .{ .name = "core", .module = core } },
     });
     const mac = target.result.os.tag == .macos;
-    if (mac) for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo" }) |f| husk.linkFramework(f, .{});
+    if (mac) for ([_][]const u8{ "AppKit", "CoreText", "CoreGraphics", "QuartzCore", "IOSurface", "AudioToolbox", "ImageIO", "ScreenCaptureKit", "CoreMedia", "CoreVideo", "Security" }) |f| husk.linkFramework(f, .{});
     if (mac) husk.linkSystemLibrary("objc", .{});
 
     const app = b.addExecutable(.{ .name = "Quikk", .root_module = b.createModule(.{
@@ -82,7 +82,7 @@ pub fn build(b: *std.Build) void {
 /// One program per part, so they build and run side by side.
 fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, options_module: *std.Build.Module) void {
     const test_step = b.step("test", "Run the unit tests");
-    for ([_][]const u8{ "names", "noise", "net", "node", "relay", "mail", "codec", "voice" }) |name| {
+    for ([_][]const u8{ "names", "words", "disk", "keys", "noise", "net", "node", "relay", "mail", "codec", "voice" }) |name| {
         const t = b.addTest(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("native/core/{s}.zig", .{name})),
             .target = target,

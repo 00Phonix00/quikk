@@ -30,10 +30,9 @@ fn window() !void {
     const husk = @import("husk");
     const app = @import("app/app.zig");
     const data = try folder();
-    const node = core.node.Node.start(.{ .dir = data, .emit = app.news, .hear = app.hear, .see = @import("app/share.zig").see }) catch |e| {
+    app.begin(data) catch |e| {
         std.log.err("could not start: {t}", .{e});
         std.process.exit(1);
     };
-    app.start(node);
     try husk.run(.{ .title = "Quikk", .min_width = 880, .min_height = 520, .draw = app.draw });
 }

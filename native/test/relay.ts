@@ -1,8 +1,7 @@
 // Checks that people nobody can call still reach each other with nothing set up, and that
 // the relays between them learn nothing. Usage: node native/test/relay.ts <path to quikk-node>
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { peer, run, until, type Peer } from './peer.ts'
+import { execFileSync } from 'node:child_process'
+import { binary, peer, run, until, type Peer } from './peer.ts'
 
 await run(async () => {
   const relay = peer('relay')
@@ -44,7 +43,8 @@ await run(async () => {
   for (const r of [relay, second]) {
     const s = await r.state()
     if (s.online.length || s.spaces.length || r.events.length || s.links) throw new Error('a relay knows who is behind it')
-    const saved = ['state.json', 'events.jsonl'].map((f) => { try { return readFileSync(join(r.dir, f), 'utf8') } catch { return '' } }).join()
+    const saved = execFileSync(binary, ['show', r.dir], { encoding: 'utf8' })
+    if (!saved.includes('"spaces"')) throw new Error('nothing to look at')
     if ([ida, idb, idc, 'Night Shift', 'only for c', space].some((x) => saved.includes(x!))) throw new Error('a relay stored something private')
   }
   console.log('ok  relays know no names, servers or messages')

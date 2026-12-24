@@ -346,10 +346,21 @@ pub fn play(name: []const u8, wav: []const u8, volume: f32) void {
 pub fn focused() bool {
     return if (options.testing) driver.focused else below.focused();
 }
+/// Lets the person choose any file. Null when they change their mind.
+pub fn pickFile() ?[]const u8 {
+    if (options.testing) return gpa.dupe(u8, driver.pick) catch null;
+    return below.pick(.any, "");
+}
+/// Lets the person say where a new file should go.
+pub fn saveFile(name: []const u8) ?[]const u8 {
+    if (options.testing) return gpa.dupe(u8, driver.pick) catch null;
+    return below.pick(.new, name);
+}
+
 /// Lets the person choose a picture of their own, and gives its middle as a square.
 /// Returns null when they change their mind.
 pub fn pickPicture(comptime side: usize) error{Unreadable}!?[]const u32 {
-    const path = if (options.testing) gpa.dupe(u8, driver.pick) catch return error.Unreadable else below.pick() orelse return null;
+    const path = if (options.testing) gpa.dupe(u8, driver.pick) catch return error.Unreadable else below.pick(.picture, "") orelse return null;
     defer gpa.free(path);
     const out = gpa.alloc(u32, side * side) catch return error.Unreadable;
     errdefer gpa.free(out);

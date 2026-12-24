@@ -61,6 +61,7 @@ extern "kernel32" fn GetDateFormatEx(locale: ?Text, flags: u32, t: *const Time, 
 extern "kernel32" fn GetLocaleInfoEx(locale: ?Text, kind: u32, out: [*]u16, len: i32) callconv(.winapi) i32;
 extern "gdi32" fn SetDIBitsToDevice(dc: Handle, x: i32, y: i32, w: u32, h: u32, sx: i32, sy: i32, first: u32, lines: u32, px: *const anyopaque, info: *const Info, use: u32) callconv(.winapi) i32;
 extern "shell32" fn ShellExecuteW(w: Handle, verb: ?Text, file: Text, args: ?Text, dir: ?Text, show: i32) callconv(.winapi) Handle;
+extern "comdlg32" fn GetSaveFileNameW(c: *Chooser) callconv(.winapi) c_int;
 extern "comdlg32" fn GetOpenFileNameW(c: *Chooser) callconv(.winapi) c_int;
 extern "winmm" fn PlaySoundW(data: ?*const anyopaque, m: Handle, flags: u32) callconv(.winapi) c_int;
 extern "dwmapi" fn DwmSetWindowAttribute(w: Handle, kind: u32, v: *const anyopaque, len: u32) callconv(.winapi) i32;
@@ -343,10 +344,11 @@ pub fn date(arena: std.mem.Allocator, ms: i64, clock: bool) ![]const u8 {
     return if (n < 1) "" else std.unicode.utf16LeToUtf8Alloc(arena, out[0..@intCast(n - 1)]);
 }
 
-pub fn pick() ?[]const u8 {
+pub fn pick(what: enum { picture, any, new }, name: []const u8) ?[]const u8 {
     var file: [1024:0]u16 = @splat(0);
-    var c: Chooser = .{ .owner = window, .filter = L("Pictures\x00*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff\x00"), .file = &file, .file_len = file.len, .flags = 0x1000 | 0x8 | 0x80000 };
-    if (GetOpenFileNameW(&c) == 0) return null;
+    _ = std.unicode.utf8ToUtf16Le(&file, name) catch return null;
+    var c: Chooser = .{ .owner = window, .filter = if (what == .picture) L("Pictures\x00*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff\x00") else L("All files\x00*.*\x00"), .file = &file, .file_len = file.len, .flags = 0x8 | 0x80000 | if (what == .new) @as(u32, 0x2) else 0x1000 };
+    if ((if (what == .new) GetSaveFileNameW(&c) else GetOpenFileNameW(&c)) == 0) return null;
     return std.unicode.utf16LeToUtf8Alloc(gpa, std.mem.sliceTo(&file, 0)) catch null;
 }
 

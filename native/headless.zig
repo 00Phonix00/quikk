@@ -92,6 +92,7 @@ pub fn run(args: []const [:0]const u8) !void {
     // The folders above it may not exist on a fresh server.
     sys.makeParents(folder);
     const node = core.node.Node.start(.{ .dir = folder, .port = port, .guests = 1000, .mail_limit = storage << 20, .direct = true, .relay = true, .only_relay = true, .emit = quiet }) catch |e| switch (e) {
+        error.Locked => fail("The files in {s} belong to an account whose key is in a keychain. Choose another folder with --data.", .{folder}),
         error.PortInUse => fail("Port {d} is already in use. Choose another with --port.", .{port}),
         else => fail("Could not start with files in {s} ({t}). Another copy may be running.", .{ folder, e }),
     };

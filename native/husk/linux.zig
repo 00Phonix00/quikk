@@ -95,8 +95,15 @@ pub fn openLink(link: []const u8) void {
     }.go, .{z}) catch return gpa.free(z)).detach();
 }
 
-pub fn pick() ?[]const u8 {
-    const f = popen("zenity --file-selection --title='Choose a picture' --file-filter='Pictures | *.png *.jpg *.jpeg *.gif *.webp *.bmp *.PNG *.JPG *.JPEG' 2>/dev/null || { [ $? = 127 ] && kdialog --getopenfilename \"$HOME\" 'image/png image/jpeg image/gif image/webp' 2>/dev/null; }", "r") orelse return null;
+const backup_name = "Quikk backup.quikk";
+/// The name for a new file is ours, never something others wrote.
+pub fn pick(what: enum { picture, any, new }, name: []const u8) ?[]const u8 {
+    std.debug.assert(name.len == 0 or std.mem.eql(u8, name, backup_name));
+    const f = popen(switch (what) {
+        .any => "zenity --file-selection --title='Choose a file' 2>/dev/null || { [ $? = 127 ] && kdialog --getopenfilename \"$HOME\" 2>/dev/null; }",
+        .new => "zenity --file-selection --save --confirm-overwrite --filename='" ++ backup_name ++ "' 2>/dev/null || { [ $? = 127 ] && kdialog --getsavefilename \"$HOME/" ++ backup_name ++ "\" 2>/dev/null; }",
+        .picture => "zenity --file-selection --title='Choose a picture' --file-filter='Pictures | *.png *.jpg *.jpeg *.gif *.webp *.bmp *.PNG *.JPG *.JPEG' 2>/dev/null || { [ $? = 127 ] && kdialog --getopenfilename \"$HOME\" 'image/png image/jpeg image/gif image/webp' 2>/dev/null; }",
+    }, "r") orelse return null;
     var buf: [4096]u8 = undefined;
     const n = std.c.fread(&buf, 1, buf.len, f);
     _ = pclose(f);

@@ -79,6 +79,18 @@ pnpm test:native
 To test the desktop interface with two copies of the app, which stay invisible, build with
 `zig build install node -Dtesting=true` and run `node native/test/app.ts`.
 
+## Your key, and getting it back
+
+Your account is a key that is made on your computer. It is kept in the keychain (macOS), the keyring
+(Linux) or encrypted for your account (Windows), and everything Quikk saves is encrypted with it.
+
+Settings, Recovery shows the key as 24 words. They are the only way back when the computer is gone.
+The same page saves a backup file with your friends, servers and messages, which only those words
+open. On a new computer, choose "Restore an account" when Quikk starts.
+
+macOS asks once after each update whether Quikk may use its key, because the app is not signed with a
+developer account. Choose "Always Allow".
+
 ## Limits
 
 - Experimental. Nobody else has reviewed the encryption.
@@ -90,5 +102,8 @@ To test the desktop interface with two copies of the app, which stay invisible, 
 - A relay gives up on a message after 30 days, or sooner when its storage is full.
 - The windows on Linux and Windows are new, and nobody has used them yet.
 - A server invite cannot be taken back.
-- The key file and your messages are not encrypted on your own disk. Other accounts on the computer
-  cannot read them, but programs you run can.
+- Without a keychain, as on most servers, the key is in a file next to the messages it encrypts.
+- While Quikk runs, programs you run yourself may be able to read its memory, and so the key.
+- Files from versions before the encryption are deleted, but a disk or an old backup of it can still
+  hold copies.
+- An account works on one computer at a time.

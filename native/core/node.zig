@@ -4,6 +4,8 @@ const sys = @import("sys.zig");
 const net = @import("net.zig");
 const noise = @import("noise.zig");
 const names = @import("names.zig");
+const disk = @import("disk.zig");
+const keys = @import("keys.zig");
 const relay = @import("relay.zig");
 const mail = @import("mail.zig");
 const rules = @import("rules.zig");
@@ -339,6 +341,8 @@ const Saved = struct {
 
 pub const Options = struct {
     dir: []const u8,
+    /// The key of whoever uses this. Without one it is looked for in the folder, or made.
+    seed: ?Hash = null,
     /// Null to only call others and never be called.
     port: ?u16 = default_port,
     /// How many strangers may use this node as their relay at a time.
@@ -371,6 +375,8 @@ pub const Node = struct {
     sharing: bool = false,
     watched: ?Hash = null,
     seed: Hash,
+    /// Opens the files we keep.
+    disk_key: Hash,
     me: noise.Identity,
     port: u16 = 0,
     listener: net.Socket = net.none,
@@ -398,29 +404,24 @@ pub const Node = struct {
     loaded: bool = false,
 
     pub fn start(o: Options) !*Node {
-        try sys.makeDir(o.dir);
-        const lock_path = try std.fmt.allocPrint(gpa, "{s}/lock", .{o.dir});
-        defer gpa.free(lock_path);
-        // Two programs writing the same history would ruin it.
-        try sys.lockFile(lock_path);
-        const n = try gpa.create(Node);
-        const seed_path = try std.fmt.allocPrint(gpa, "{s}/identity.key", .{o.dir});
-        defer gpa.free(seed_path);
-        const seed: Hash = if (try sys.readFile(seed_path)) |text| blk: {
-            defer gpa.free(text);
-            // Never replace a key file we cannot read; it is somebody's identity.
-            break :blk sys.unhex(32, std.mem.trim(u8, text, " \r\n")) catch return error.DamagedIdentityFile;
-        } else blk: {
-            const fresh = sys.randomBytes(32);
-            try sys.writeFile(seed_path, &sys.hex(fresh));
-            break :blk fresh;
+        try keys.claim(o.dir);
+        const seed: Hash = o.seed orelse switch (try keys.find(o.dir, null)) {
+            .key => |x| x,
+            .locked => return error.Locked,
+            .nobody => blk: {
+                const fresh = sys.randomBytes(32);
+                _ = try keys.keep(o.dir, null, fresh);
+                break :blk fresh;
+            },
         };
+        const n = try gpa.create(Node);
         n.* = .{
             .dir = try gpa.dupe(u8, o.dir),
             .emitFn = o.emit,
             .hearFn = o.hear,
             .seeFn = o.see,
             .seed = seed,
+            .disk_key = disk.keyFor(seed),
             .me = try .fromSeed(seed),
         };
         n.guests = o.guests;
@@ -451,8 +452,7 @@ pub const Node = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        if (try sys.readFile(try n.path(a, "state.json"))) |text| {
-            defer gpa.free(text);
+        if (try n.takeState(a)) |text| {
             const s = try std.json.parseFromSliceLeaky(Saved, a, text, .{ .ignore_unknown_fields = true });
             for (s.spaces) |x| {
                 const id = try n.addSpace(try sys.unhex(32, x.key), x.name, null);
@@ -478,30 +478,82 @@ pub const Node = struct {
             }
             for (s.letters) |x| try n.mail.letters.append(gpa, .{ .to = try sys.unhex(32, x.to), .tag = try sys.unhex(32, x.tag), .id = try sys.unhex(32, x.id), .data = try unhexAlloc(gpa, x.data), .at = x.at });
         }
-        if (try sys.readFile(try n.path(a, "events.jsonl"))) |text| {
-            defer gpa.free(text);
-            var lines = std.mem.tokenizeScalar(u8, text, '\n');
-            while (lines.next()) |line| {
-                // A crash can cut the last line short; peers will send it again.
-                const j = std.json.parseFromSliceLeaky(Event.Json, a, line, .{}) catch continue;
-                const e = Event.fromJson(j) catch continue;
-                e.check() catch continue;
-                try n.remember(e);
-            }
+        for (try n.takeLines(a, "events.jsonl", "events.sealed", "event")) |line| {
+            // A crash can cut the last line short; peers will send it again.
+            const j = std.json.parseFromSliceLeaky(Event.Json, a, line, .{}) catch continue;
+            const e = Event.fromJson(j) catch continue;
+            e.check() catch continue;
+            try n.remember(e);
         }
         for (n.spaces.items) |*s| try rules.work(n, s);
         n.loaded = true;
-        if (try sys.readFile(try n.path(a, "retired.txt"))) |text| {
-            defer gpa.free(text);
-            var lines = std.mem.tokenizeScalar(u8, text, '\n');
-            while (lines.next()) |line| {
-                if (line.len != 193) continue;
-                const id = sys.unhex(32, line[0..64]) catch continue;
-                const proof = sys.unhex(64, line[65..]) catch continue;
-                names.checkRetired(id, proof) catch continue;
-                try n.retired.put(gpa, id, proof);
-            }
+        for (try n.takeLines(a, "retired.txt", "retired.sealed", "retired")) |line| {
+            if (line.len != 193) continue;
+            const id = sys.unhex(32, line[0..64]) catch continue;
+            const proof = sys.unhex(64, line[65..]) catch continue;
+            names.checkRetired(id, proof) catch continue;
+            try n.retired.put(gpa, id, proof);
         }
+    }
+
+    /// Reads our settings, friends and servers. Versions before 0.1 kept them in plain sight;
+    /// those are encrypted, and go once the new file is safe.
+    fn takeState(n: *Node, a: Allocator) !?[]const u8 {
+        const path_ = try n.path(a, "state.sealed");
+        const old_path = try n.path(a, "state.json");
+        const sealed = try disk.read(a, path_, n.disk_key, "state");
+        if (keys.foreign(n.dir, n.seed)) return sealed;
+        const old = try sys.readFile(old_path) orelse return sealed;
+        defer gpa.free(old);
+        // Another one that we did not make this file from is not ours to remove.
+        if (sealed) |x| if (!std.mem.eql(u8, x, old)) return sealed;
+        if (sealed == null) try disk.write(path_, n.disk_key, "state", old);
+        const back = try disk.read(a, path_, n.disk_key, "state") orelse return error.WriteFailed;
+        if (!std.mem.eql(u8, back, old)) return error.WriteFailed;
+        sys.unlink(old_path);
+        return back;
+    }
+
+    /// The same for files that only ever grow.
+    fn takeLines(n: *Node, a: Allocator, old_name: []const u8, name: []const u8, comptime kind: []const u8) ![]const []const u8 {
+        const path_ = try n.path(a, name);
+        const old_path = try n.path(a, old_name);
+        const there = try disk.readLines(a, path_, n.disk_key, kind);
+        if (keys.foreign(n.dir, n.seed)) return there;
+        const old = try sys.readFile(old_path) orelse return there;
+        defer gpa.free(old);
+        // Some may be there already when this was interrupted.
+        var known: std.StringHashMapUnmanaged(void) = .empty;
+        for (there) |x| try known.put(a, x, {});
+        var missing: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.tokenizeScalar(u8, old, '\n');
+        while (lines.next()) |x| if (!known.contains(x)) try missing.append(a, x);
+        if (missing.items.len > 0) {
+            try disk.append(path_, n.disk_key, kind, missing.items);
+            try sys.settleFile(path_);
+        }
+        const all = try disk.readLines(a, path_, n.disk_key, kind);
+        for (all) |x| try known.put(a, x, {});
+        for (missing.items) |x| if (!known.contains(x)) return error.WriteFailed;
+        if (all.len < there.len + missing.items.len) return error.WriteFailed;
+        sys.unlink(old_path);
+        return all;
+    }
+
+    /// Everything but the key, for another computer or a bad day.
+    fn backup(n: *Node, to: []const u8) !void {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const events = try a.alloc([]const u8, n.events.items.len);
+        for (events, n.events.items) |*x, e| x.* = try toJson(a, try e.json(a));
+        var retired: std.ArrayList([]const u8) = .empty;
+        for (n.retired.keys(), n.retired.values()) |id, proof| try retired.append(a, try retiredLine(a, id, proof));
+        // Letters on their way would arrive twice.
+        try keys.writeBackup(to, n.seed, .{ .state = try n.stateText(a, false), .events = events, .retired = retired.items });
+    }
+    fn retiredLine(a: Allocator, id: Hash, proof: [64]u8) ![]const u8 {
+        return std.fmt.allocPrint(a, "{s} {s}", .{ &sys.hex(id), &sys.hex(proof) });
     }
 
     pub fn save(n: *Node) void {
@@ -512,6 +564,10 @@ pub const Node = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        try disk.write(try n.path(a, "state.sealed"), n.disk_key, "state", try n.stateText(a, true));
+    }
+
+    fn stateText(n: *Node, a: Allocator, with_letters: bool) ![]const u8 {
         const SpaceJson = @typeInfo(@FieldType(Saved, "spaces")).pointer.child;
         const PersonJson = @typeInfo(@FieldType(Saved, "people")).pointer.child;
         var spaces: std.ArrayList(SpaceJson) = .empty;
@@ -528,13 +584,13 @@ pub const Node = struct {
         });
         const LetterJson = @typeInfo(@FieldType(Saved, "letters")).pointer.child;
         var letters: std.ArrayList(LetterJson) = .empty;
-        for (n.mail.letters.items) |x| {
+        if (with_letters) for (n.mail.letters.items) |x| {
             const data = try a.alloc(u8, x.data.len * 2);
             for (x.data, 0..) |b, i| data[i * 2 ..][0..2].* = sys.hex([1]u8{b});
             try letters.append(a, .{ .to = try a.dupe(u8, &sys.hex(x.to)), .tag = try a.dupe(u8, &sys.hex(x.tag)), .id = try a.dupe(u8, &sys.hex(x.id)), .data = data, .at = x.at });
-        }
+        };
         const s: Saved = .{ .spaces = spaces.items, .people = people.items, .nodes = try relay.goodNodes(n, a, 50), .address = n.address, .status = n.status, .prefs = n.prefs, .direct = n.direct, .relay = n.relay.offer, .homes = n.relay.homes.items, .letters = letters.items };
-        try sys.writeFile(try n.path(a, "state.json"), try toJson(a, s));
+        return toJson(a, s);
     }
 
     // ------------------------------------------------------------ people and spaces
@@ -720,8 +776,7 @@ pub const Node = struct {
         defer arena.deinit();
         const a = arena.allocator();
         try n.remember(e);
-        const line = try std.fmt.allocPrint(a, "{s}\n", .{try toJson(a, try e.json(a))});
-        try sys.appendFile(try n.path(a, "events.jsonl"), line);
+        try disk.append(try n.path(a, "events.sealed"), n.disk_key, "event", &.{try toJson(a, try e.json(a))});
         n.emitEvent(e);
     }
 
@@ -1002,7 +1057,7 @@ pub const Node = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        try sys.appendFile(try n.path(a, "retired.txt"), try std.fmt.allocPrint(a, "{s} {s}\n", .{ &sys.hex(id), &sys.hex(proof) }));
+        try disk.append(try n.path(a, "retired.sealed"), n.disk_key, "retired", &.{try retiredLine(a, id, proof)});
         n.emitState();
     }
 
@@ -1393,6 +1448,10 @@ pub const Node = struct {
             return toJson(a, .{ .state = try n.stateJson(a), .events = events, .prefs = n.prefs });
         }
         if (eql(cmd, "state")) return toJson(a, try n.stateJson(a));
+        if (eql(cmd, "backup")) {
+            try n.backup(x.value);
+            return "{}";
+        }
         if (eql(cmd, "post")) {
             const space = try sys.unhex(32, x.space);
             if ((n.findSpace(space) orelse return error.UnknownSpace).rules.outside) return error.Removed;

@@ -29,6 +29,9 @@ var voice = false;
 var wipe = false;
 var choice: usize = 0;
 var measured: f32 = 0;
+var phrase: Buffer = .empty;
+var file: []const u8 = "";
+var sure = false;
 
 pub fn set(b: *Buffer, value: []const u8) void {
     b.clearRetainingCapacity();
@@ -54,6 +57,10 @@ pub fn open(d: app.Dialog) void {
     voice = false;
     wipe = false;
     choice = 0;
+    std.crypto.secureZero(u8, phrase.items);
+    phrase.clearRetainingCapacity();
+    file = "";
+    sure = false;
     switch (d) {
         .friend => my_code = app.invite(null),
         .invite => |s| my_code = app.invite(s),
@@ -79,7 +86,9 @@ fn begin(u: *Ui, title: []const u8) Page {
     const h = @min(measured, u.h - 24);
     const r: Rect = .{ .x = @round((u.w - 440) / 2), .y = @round((u.h - h) / 2), .w = 440, .h = h };
     u.openLayer(r, true);
-    if (u.clickedOutside(r)) app.closeDialog(u);
+    // Nothing works behind it before there is an account.
+    const stays = app.gate != .open;
+    if (!stays and u.clickedOutside(r)) app.closeDialog(u);
     u.c.shadow(r, 16, 40, 16, kit.c.shadow);
     u.c.round(r, 16, kit.c.main);
     u.c.border(r, @splat(16), 1, kit.c.line);
@@ -88,7 +97,7 @@ fn begin(u: *Ui, title: []const u8) Page {
     const top = inner.y - u.scroll(modal_key, inner, measured - 2);
     const x = r.x + 21;
     _ = u.label(kit.display(22, 700), title, x, top + 20, 34, 340, kit.c.text);
-    if (kit.iconButton(u, id(.{"close"}), "Close", icons.x, .{ .x = r.right() - 55, .y = top + 20, .w = 34, .h = 34 }, .{})) app.closeDialog(u);
+    if (!stays and kit.iconButton(u, id(.{"close"}), "Close", icons.x, .{ .x = r.right() - 55, .y = top + 20, .w = 34, .h = 34 }, .{})) app.closeDialog(u);
     return .{ .x = x, .y = top + 72, .w = 398, .top = top, .rect = inner };
 }
 fn finish(u: *Ui, p: Page) void {
@@ -125,6 +134,8 @@ fn act(u: *Ui, p: *Page, label: []const u8, o: kit.ButtonOptions) bool {
 pub fn draw(u: *Ui) void {
     switch (app.dialog.?) {
         .welcome => welcome(u),
+        .restore => restore(u),
+        .unlock => unlock(u),
         .relay => askToRelay(u),
         .switcher => switcher(u),
         .friend => {
@@ -229,6 +240,17 @@ fn channel(u: *Ui, space: app.Hash, category: []const u8) void {
 }
 
 // ---------------------------------------------------------------- who may be here
+
+const Pressed = enum { neither, main, other };
+/// The main button at the right with another one beside it. Says which was pressed.
+fn pair(u: *Ui, p: *Page, main: []const u8, o: kit.ButtonOptions, other: []const u8) Pressed {
+    const w = kit.buttonWidth(u, main);
+    const ow = kit.buttonWidth(u, other);
+    defer p.y += kit.button_height;
+    const second = kit.button(u, id(.{ "act", other }), other, .{ .x = p.x + p.w - w - 10 - ow, .y = p.y, .w = ow, .h = kit.button_height }, .{});
+    if (kit.button(u, id(.{ "act", main }), main, .{ .x = p.x + p.w - w, .y = p.y, .w = w, .h = kit.button_height }, o)) return .main;
+    return if (second) .other else .neither;
+}
 
 /// Two buttons at the right. Returns whether the first was pressed, and closes on the second.
 fn choose(u: *Ui, p: *Page, yes: []const u8, no: []const u8) bool {
@@ -355,9 +377,108 @@ fn welcome(u: *Ui) void {
     const odd = name.items.len > 1 and !valid;
     say(u, &p, if (odd) "Use 2 to 20 letters, numbers or underscores." else "The number comes from your key, so it is always yours.", if (odd) kit.c.danger else kit.c.muted);
     p.y += 18;
-    if ((act(u, &p, "Continue", .{ .kind = .primary, .enabled = valid }) or f.submit) and valid) {
-        app.setProfile(name.items, app.my_bio);
-        app.closeDialog(u);
+    const go: kit.ButtonOptions = .{ .kind = .primary, .enabled = valid };
+    const pressed: Pressed = if (app.gate == .new) pair(u, &p, "Continue", go, "Restore an account") else if (act(u, &p, "Continue", go)) .main else .neither;
+    if (pressed == .other) {
+        open(.restore);
+        return finish(u, p);
+    }
+    if ((pressed == .main or f.submit) and valid) {
+        if (app.gate == .new) {
+            problem = app.join(name.items) orelse "";
+        } else app.setProfile(name.items, app.my_bio);
+        if (problem.len == 0) app.closeDialog(u);
+    }
+    if (problem.len > 0) {
+        p.y += 12;
+        say(u, &p, problem, kit.c.danger);
+    }
+    finish(u, p);
+}
+
+// ---------------------------------------------------------------- coming back
+
+const words_style: husk.ui.FieldOptions = .{ .style = kit.body, .multiline = true, .line_height = kit.line_height, .max = 600, .autofocus = true, .placeholder = "All 24 words, in order" };
+
+/// Room for all the words, and how far along they are. True when they are complete.
+fn wordsField(u: *Ui, p: *Page) bool {
+    title_(u, p, "Recovery words");
+    const key = id(.{"recovery-words"});
+    const h = @max(kit.line_height * 4, u.fieldHeight(key, &phrase, p.w - 26, words_style));
+    const box: Rect = .{ .x = p.x, .y = p.y, .w = p.w, .h = h + 20 };
+    u.c.round(box, 9, kit.c.side);
+    u.c.border(box, @splat(9), 1, if (u.focus == key) kit.c.accent else kit.c.line);
+    if (u.field(key, "Recovery words", .{ .x = box.x + 13, .y = box.y + 10, .w = box.w - 26, .h = h }, box, &phrase, words_style).changed) problem = "";
+    p.y += box.h + 8;
+    const r = core.words.read(phrase.items);
+    const odd = r.odd;
+    say(u, p, if (odd) |w| print("\"{s}\" is not a recovery word.", .{w[0..@min(w.len, 20)]}) else print("{d} of 24 words", .{r.count}), if (odd != null or r.count > 24) kit.c.danger else kit.c.muted);
+    return odd == null and r.count == 24;
+}
+fn explainProblem(u: *Ui, p: *Page) void {
+    if (problem.len == 0) return;
+    say(u, p, problem, kit.c.danger);
+    p.y += 12;
+}
+
+fn restore(u: *Ui) void {
+    var p = begin(u, "Restore an account");
+    const ready = wordsField(u, &p);
+    p.y += 16;
+    title_(u, &p, "Backup file (optional)");
+    const w = kit.buttonWidth(u, "Choose file");
+    if (kit.button(u, id(.{"choose-backup"}), "Choose file", .{ .x = p.x, .y = p.y, .w = w, .h = kit.button_height }, .{})) if (husk.pickFile()) |x| {
+        file = x;
+        problem = "";
+    };
+    if (file.len > 0) _ = u.label(kit.body, std.fs.path.basename(file), p.x + w + 12, p.y, kit.button_height, p.w - w - 12, kit.c.text);
+    p.y += kit.button_height + 8;
+    say(u, &p, "It brings back your friends, servers and messages. With the words alone you only get your number back.", kit.c.muted);
+    p.y += 14;
+    say(u, &p, "Use an account on one computer at a time, or messages may reach only one of them.", kit.c.muted);
+    p.y += 18;
+    explainProblem(u, &p);
+    switch (pair(u, &p, "Restore", .{ .kind = .primary, .enabled = ready }, "Back")) {
+        .main => if (ready) {
+            problem = app.restore(phrase.items, file) orelse "";
+        },
+        .other => open(.welcome),
+        .neither => {},
+    }
+    finish(u, p);
+}
+
+/// The files are here, but the key to them is not.
+fn unlock(u: *Ui) void {
+    var p = begin(u, "Unlock Quikk");
+    if (sure) {
+        say(u, &p, "You get a new number, and your friends have to add you again. Your old files stay in Quikk's folder, still encrypted, in case you find your words.", kit.c.muted);
+        p.y += 18;
+        explainProblem(u, &p);
+        switch (pair(u, &p, "Start with a new account", .{ .kind = .danger }, "Go back")) {
+            .main => problem = app.startOver() orelse "",
+            .other => sure = false,
+            .neither => {},
+        }
+        return finish(u, p);
+    }
+    say(u, &p, "Your messages are here, but their key could not be read from " ++ husk.secrets.place ++ ". Try again if you turned the request down, or enter your recovery words.", kit.c.muted);
+    p.y += 16;
+    if (act(u, &p, "Try again", .{})) problem = app.unlock(null) orelse "";
+    if (app.gate == .open) return finish(u, p);
+    p.y += 16;
+    const ready = wordsField(u, &p);
+    p.y += 14;
+    explainProblem(u, &p);
+    switch (pair(u, &p, "Unlock", .{ .kind = .primary, .enabled = ready }, "I don't have my words")) {
+        .main => if (ready) {
+            problem = app.unlock(phrase.items) orelse "";
+        },
+        .other => {
+            sure = true;
+            problem = "";
+        },
+        .neither => {},
     }
     finish(u, p);
 }

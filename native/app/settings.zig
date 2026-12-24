@@ -20,9 +20,10 @@ const trimmed = dialogs.trimmed;
 const print = dialogs.print;
 const plural = dialogs.plural;
 
-pub const Section = enum { profile, appearance, sounds, privacy, relays };
+pub const Section = enum { profile, recovery, appearance, sounds, privacy, relays };
 const sections = [_]struct { Section, []const u8, []const u8 }{
     .{ .profile, "Profile", icons.user_round },
+    .{ .recovery, "Recovery", icons.key_round },
     .{ .appearance, "Appearance", icons.palette },
     .{ .sounds, "Sounds", icons.volume_2 },
     .{ .privacy, "Privacy", icons.eye_off },
@@ -57,6 +58,64 @@ fn turn(s: Section) void {
     problem = "";
     saved_at = -9999;
     fresh = true;
+    showing = false;
+}
+
+/// Whether the recovery words are in plain sight.
+var showing = false;
+var copied_at: i64 = -9999;
+
+fn recovery(u: *Ui, p: *Page) void {
+    heading(u, p, "Recovery words");
+    say(u, p, "These 24 words are your account. If you lose this computer, they are the only way back, and nobody can reset them for you. Write them down, or keep them in a password manager. Anybody who has them can be you.", kit.c.muted);
+    p.y += 12;
+    if (showing) {
+        const box: Rect = .{ .x = p.x, .y = p.y, .w = p.w, .h = 8 * 30 + 24 };
+        u.c.round(box, 9, kit.c.side);
+        u.c.border(box, @splat(9), 1, kit.c.line);
+        const list_ = core.words.write(app.node.seed);
+        for (list_, 0..) |w, i| {
+            // Down each column, like a written list.
+            const x = box.x + 18 + @as(f32, @floatFromInt(i / 8)) * (box.w - 18) / 3;
+            const y = box.y + 12 + @as(f32, @floatFromInt(i % 8)) * 30;
+            const n = print("{d}", .{i + 1});
+            _ = u.label(kit.body, n, x + 20 - u.t.width(kit.body, n), y, 30, 24, kit.c.muted);
+            _ = u.label(text(15, 550), w, x + 30, y, 30, 120, kit.c.text);
+        }
+        p.y += box.h + 12;
+        const w = kit.buttonWidth(u, "Hide words");
+        if (kit.button(u, id(.{"hide-words"}), "Hide words", .{ .x = p.x, .y = p.y, .w = w, .h = kit.button_height }, .{})) showing = false;
+        const recent = u.now - copied_at < 1600;
+        if (kit.button(u, id(.{"copy-words"}), if (recent) "Copied" else "Copy", .{ .x = p.x + w + 10, .y = p.y, .w = kit.buttonWidth(u, "Copied"), .h = kit.button_height }, .{ .name = "Copy" })) {
+            husk.copy(std.mem.join(app.arena(), " ", &list_) catch "");
+            copied_at = u.now;
+            husk.redrawIn(1620);
+        }
+        p.y += kit.button_height;
+    } else if (button(u, p, "Show words", .{})) showing = true;
+
+    p.y += 28;
+    heading(u, p, "Backup file");
+    say(u, p, "Your friends, servers, settings and messages in one encrypted file. Only your words open it, so you can keep it anywhere. Save a new one now and then.", kit.c.muted);
+    p.y += 12;
+    const y = p.y;
+    if (button(u, p, "Save backup", .{})) if (husk.saveFile("Quikk backup.quikk")) |path| {
+        problem = "";
+        saved_at = -9999;
+        if (app.ask("backup", .{ .value = path })) |_| {
+            saved_at = u.now;
+            husk.redrawIn(4020);
+        } else |e| problem = app.explain(e);
+    };
+    if (u.now - saved_at < 4000) _ = u.label(kit.body, "Saved", p.x + kit.buttonWidth(u, "Save backup") + 12, y, kit.button_height, 200, kit.c.muted);
+    if (problem.len > 0) {
+        p.y += 8;
+        say(u, p, problem, kit.c.danger);
+    }
+
+    p.y += 28;
+    heading(u, p, "On this computer");
+    say(u, p, if (app.in_keychain) "Everything Quikk saves here is encrypted. The key is kept by " ++ husk.secrets.name ++ "." else "Your messages are encrypted, but Quikk could not use a keychain here, so the key is in a file next to them. Whoever can read your files can read your messages.", kit.c.muted);
 }
 
 pub fn list(u: *Ui, r: Rect) void {
@@ -92,6 +151,7 @@ pub fn page(u: *Ui, r: Rect) void {
     var p: Page = .{ .x = r.x + 48, .y = top + 28, .w = @min(520, r.w - 96), .top = top, .rect = view };
     switch (now) {
         .profile => profile(u, &p),
+        .recovery => recovery(u, &p),
         .appearance => appearance(u, &p),
         .sounds => sounds(u, &p),
         .privacy => privacy(u, &p),

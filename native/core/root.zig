@@ -1,5 +1,8 @@
 pub const sys = @import("sys.zig");
 pub const names = @import("names.zig");
+pub const words = @import("words.zig");
+pub const disk = @import("disk.zig");
+pub const keys = @import("keys.zig");
 pub const noise = @import("noise.zig");
 pub const net = @import("net.zig");
 pub const relay = @import("relay.zig");
