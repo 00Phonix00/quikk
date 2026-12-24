@@ -1,4 +1,4 @@
-//! Quikk's own emoji, drawn for it: every one the picker offers. Faces are rounded squares, like
+//! Quikk's own emoji, drawn for it: every one the picker offers. The rest come from the system. Faces are rounded squares, like
 //! the faces of people. Each is a few flat shapes on a field of 32 by 32, laid over each other.
 const std = @import("std");
 const paths = @import("path.zig");
@@ -78,11 +78,44 @@ const thumb = [_]Layer{
 };
 const tilted_hand = "M7.4 14.2a2 2 0 0 1 3.4-2l3.6 4.4l-5-8.6a2 2 0 0 1 3.5-2l5 8.4l-2.8-8a2 2 0 0 1 3.8-1.4l3.9 11.4l1-4.6a2 2 0 0 1 4 .8l-1 8.8a9 9 0 0 1-14.4 6.2z";
 
+/// A star with five points, as in flags.
+fn five(comptime x: f32, comptime y: f32, comptime r: f32) []const u8 {
+    comptime {
+        var out: []const u8 = "";
+        for (0..10) |i| {
+            const a = std.math.pi * (@as(f32, @floatFromInt(i)) / 5 - 0.5);
+            const d = if (i % 2 == 0) r else r * 0.5;
+            out = out ++ std.fmt.comptimePrint("{s}{d:.2} {d:.2}", .{ if (i == 0) "M" else "L", x + d * @cos(a), y + d * @sin(a) });
+        }
+        return out ++ "z";
+    }
+}
+fn bigHeart(comptime color: u24, comptime light: u24) []const Layer {
+    return comptime &.{ heart(16, 16.5, 13, color), line("M7.5 12a4.5 4.5 0 0 1 3.5-4", light, 2) };
+}
+const wide = fill("M8 17h16q.5 10-8 10t-8-10z", ink);
+const wide_teeth = fill("M9 17h14v1.700q0 1.300-1.500 1.300h-11q-1.500 0-1.500-1.300z", white);
+const squeezed = line("M8 11l5 3l-5 3M24 11l-5 3l5 3", ink, 2);
+const squint = line("M24 11l-5 3l5 3", ink, 2);
+const tongue = fill("M12.500 21.500h7v4.500a3.500 3.500 0 0 1-7 0z", 0xff6b81);
+const palm = [_]Layer{
+    line("M10.500 17v-10.500M15 16v-13M19.500 16v-12M24 17v-9.500", yellow, 4),
+    fill("M8.500 14h17.500v7q0 9-9 9q-5 0-8-4.500l-6-8q-1-2 1-3t3.500 1l1 1.500z", yellow),
+    line("M12 21q5-2 8.500 2", shade, 1.4),
+};
+const pointing = [_]Layer{
+    fill(box(9.5, 1.5, 4.8, 15, 2.4), yellow),
+    fill(box(7.5, 12, 17, 14, 5), yellow),
+    fill("M9 24l-4.500-6q-1.500-2.500.5-3.500t3.500 1.500l2.500 3z", 0xffbf33),
+    line("M16 12.500v6M20.300 12.500v5.500", shade, 1.4),
+    fill(box(8, 25, 16.5, 5.5, 1.6), blue),
+};
+
 const all = blk: {
-    @setEvalBranchQuota(20_000_000);
+    @setEvalBranchQuota(100_000_000);
     break :blk drawings();
 };
-fn drawings() [56]Emoji {
+fn drawings() [169]Emoji {
     return .{
         .{ .char = 0x1f44d, .layers = &thumb },
         .{ .char = 0x1f44e, .layers = turned(&thumb) },
@@ -237,6 +270,126 @@ fn drawings() [56]Emoji {
             fill(dot(18.5, 13.5, 3.4), 0x5a6172),
             fill(dot(18.5, 13.5, 2.1), 0x8fd0ff),
         } },
+        // Faces.
+        .{ .char = 0x1f603, .layers = face(&(eyes ++ .{ wide, wide_teeth })) },
+        .{ .char = 0x1f604, .layers = face(&.{ glad, wide, wide_teeth }) },
+        .{ .char = 0x1f601, .layers = face(&.{ glad, fill("M8.5 18h15a7.5 7.5 0 0 1-15 0z", white), line("M8.5 18h15a7.5 7.5 0 0 1-15 0zM9.5 21h13M13 18v6.5M16 18v7M19 18v6.5", ink, 1.3) }) },
+        .{ .char = 0x1f606, .layers = face(&.{ squeezed, wide, wide_teeth }) },
+        .{ .char = 0x1f923, .layers = face(&.{ squeezed, wide, wide_teeth, fill("M1.5 17c0-3 3.500-3.500 6-3c0 3-1 6-3.500 6q-2.500 0-2.500-3z", blue), fill("M30.500 17c0-3-3.500-3.500-6-3c0 3 1 6 3.500 6q2.500 0 2.500-3z", blue) }) },
+        .{ .char = 0x1f642, .layers = face(&(eyes ++ .{line("M11 20.500q5 3.500 10 0", ink, 2)})) },
+        .{ .char = 0x1f972, .layers = face(&(eyes ++ .{ smile, line("M8 9.500q2-2 5-1.500M24 9.500q-2-2-5-1.500", ink, 1.5), fill("M8.500 16.500c-1.500 2.300-2.200 3.400-2.200 4.600a2.200 2.200 0 0 0 4.400 0c0-1.200-.7-2.300-2.200-4.600z", blue) })) },
+        .{ .char = 0x1f607, .layers = face(&.{ glad, smile, line(oval(16, 4.5, 9, 2.7), 0x57c7ff, 2.2) }) },
+        .{ .char = 0x1f618, .layers = face(&.{ eyes[0], line("M18 14q3-2.500 6 0", ink, 2), line("M15 18q3.500 0 2 2.200q-.6.8-1.500.8q3.500 0 2 2.500q-.8 1-2.500 1", ink, 1.7), heart(25.5, 21.5, 4.5, red) }) },
+        .{ .char = 0x1f60b, .layers = face(&.{ glad, smile, fill("M16.500 22.500q4.500-.5 6-3q3.500 2 1.500 5t-5 1.500t-2.500-3.500z", 0xff6b81) }) },
+        .{ .char = 0x1f61b, .layers = face(&(eyes ++ .{ grin, tongue })) },
+        .{ .char = 0x1f61c, .layers = face(&.{ eyes[0], squint, grin, tongue }) },
+        .{ .char = 0x1f92a, .layers = face(&.{ fill(dot(10, 12.5, 4.4), white), line(dot(10, 12.5, 4.4), ink, 1.2), fill(dot(11.3, 13.5, 1.7), ink), fill(dot(22.5, 12.5, 3), white), line(dot(22.5, 12.5, 3), ink, 1.2), fill(dot(22, 11.8, 1.3), ink), grin, tongue }) },
+        .{ .char = 0x1f929, .layers = face(&.{ fill(five(9.8, 12.3, 5.2), 0xff7a2b), fill(five(22.2, 12.3, 5.2), 0xff7a2b), wide, wide_teeth }) },
+        .{ .char = 0x1f917, .layers = face(&(cheeks ++ .{ glad, smile, fill("M2.500 30q-1.500-5 2-6.500q1-3 3-1.500q2-1.500 3 .5q2 0 1.500 2.500q1.500 5-4 6q-4 1-5.500-1z", 0xffbf33), fill("M29.500 30q1.500-5-2-6.500q-1-3-3-1.500q-2-1.500-3 .5q-2 0-1.500 2.500q-1.500 5 4 6q4 1 5.500-1z", 0xffbf33) })) },
+        .{ .char = 0x1f92b, .layers = face(&(eyes ++ .{ line("M12 20.500h8", ink, 2), fill("M14.200 17a1.800 1.800 0 0 1 3.600 0v6h4q2 0 2 3t-3 5h-6q-4-1-4-5t3.400-4z", 0xffbf33), line("M14.500 24.500h6", 0xc98a1b, 1.1) })) },
+        .{ .char = 0x1f910, .layers = face(&(eyes ++ .{ line("M8 21h16", 0x8e95a3, 3.2), line("M9 21h14", white, 1), fill(box(22, 20, 3.4, 6.5, 1.4), 0x5a6172) })) },
+        .{ .char = 0x1f610, .layers = face(&(eyes ++ .{line("M11 21h10", ink, 2)})) },
+        .{ .char = 0x1f611, .layers = face(&.{line("M8 14h6M18 14h6M11 21h10", ink, 2)}) },
+        .{ .char = 0x1f636, .layers = face(&eyes) },
+        .{ .char = 0x1f60f, .layers = face(&.{ line("M8 11.500h6M18 11.500h6", ink, 1.6), fill(oval(12.5, 14, 1.6, 2), ink), fill(oval(22.5, 14, 1.6, 2), ink), line("M12 21.500q6 1.500 9.500-3", ink, 2) }) },
+        .{ .char = 0x1f612, .layers = face(&.{ line("M8 11.500h6M18 11.500h6", ink, 1.6), fill(oval(9.5, 14, 1.6, 2), ink), fill(oval(19.5, 14, 1.6, 2), ink), low_mouth }) },
+        .{ .char = 0x1f644, .layers = face(&.{ fill(dot(10.5, 13, 3.9), white), fill(dot(21.5, 13, 3.9), white), fill(dot(10.5, 10.8, 1.7), ink), fill(dot(21.5, 10.8, 1.7), ink), line("M11.500 22q4.500-1.500 9 0", ink, 2) }) },
+        .{ .char = 0x1f62c, .layers = face(&(eyes ++ .{ fill(box(8, 18, 16, 7, 3), white), line(box(8, 18, 16, 7, 3), ink, 1.4), line("M8.500 21.500h15M12 18.500v6M16 18.500v6M20 18.500v6", ink, 1) })) },
+        .{ .char = 0x1f614, .layers = face(&.{ line("M8 14.500q3 2.500 6 0M18 14.500q3 2.500 6 0", ink, 2), line("M8 10.500q3-.3 5-2.500M24 10.500q-3-.3-5-2.500", ink, 1.5), low_mouth }) },
+        .{ .char = 0x1f924, .layers = face(&.{ line("M8 14.500q3-3 6 0M18 14.500q3-3 6 0", ink, 2), line("M10 20q6 4 12 0", ink, 2), fill("M21 20.500c-1.700 2.700-2.500 4-2.500 5.500a2.500 2.500 0 0 0 5 0c0-1.500-.8-2.800-2.500-5.500z", blue) }) },
+        .{ .char = 0x1f637, .layers = face(&.{ line("M2.500 17l6 1.500M29.500 17l-6 1.500", 0xd7dbe4, 1.6), eyes[0], eyes[1], fill("M7.500 18q8.500-3 17 0v6q-2 5-8.500 5t-8.500-5z", 0xe6eef8), line("M11 21h10M11.500 24.500h9", 0xa9bccf, 1.3) }) },
+        .{ .char = 0x1f922, .layers = faceIn(0x9ccf5a, 0x78ab3c, &.{ line("M8 14.500q3-2.500 6 0M18 14.500q3-2.500 6 0", ink, 2), line("M9.500 22q2-3 4.300-.5t4.400 0t4.300.5", ink, 2) }) },
+        .{ .char = 0x1f92e, .layers = faceIn(0xc5d85c, 0x9fb23c, &.{ squeezed, fill(oval(16, 21, 5, 3.6), ink), fill("M12.500 21h7l1.500 9q-5 2-10 0z", 0x4faa48) }) },
+        .{ .char = 0x1f975, .layers = faceIn(0xf4664a, 0xd6452f, &(eyes ++ .{ grin, tongue, fill("M25.500 3c-2 2.800-2.800 4-2.800 5.400a2.800 2.800 0 0 0 5.600 0c0-1.400-.8-2.600-2.800-5.400z", blue), fill("M5 18c-1.500 2-2.200 3-2.200 4a2.200 2.200 0 0 0 4.400 0c0-1-.7-2-2.200-4z", blue) })) },
+        .{ .char = 0x1f976, .layers = faceIn(0x7cc4f5, 0x55a0dd, &(eyes ++ .{ fill(box(9, 18, 14, 6, 2), white), line(box(9, 18, 14, 6, 2), ink, 1.3), line("M12.500 18v6M16 18v6M19.500 18v6", ink, 1), fill("M2 23l2.500 7l2-5l2 6l2-3l2 3h7l2-3l2 3l2-6l2 5l2.500-7q-2 7-10 8h-8q-8-1-10-8z", white) })) },
+        .{ .char = 0x1f974, .layers = face(&.{ line("M7.500 10l6 1M18.500 8.500l5.500-1.500", ink, 1.7), eyes[0], line("M18 14.500h6", ink, 2), line("M9.500 21.500q2.200-3 4.300 0t4.400 0t4.300-.5", ink, 2) }) },
+        .{ .char = 0x1f635, .layers = face(&.{ line("M8 11l5 5M13 11l-5 5M19 11l5 5M24 11l-5 5", ink, 2), fill(oval(16, 22.5, 3, 3.2), ink) }) },
+        .{ .char = 0x1f615, .layers = face(&(eyes ++ .{line("M11 22.500q5-3.500 10-1.500", ink, 2)})) },
+        .{ .char = 0x1f61f, .layers = face(&(eyes ++ .{ low_mouth, line("M7.500 10q3-.3 5-2.300M24.500 10q-3-.3-5-2.300", ink, 1.5) })) },
+        .{ .char = 0x1f641, .layers = face(&(eyes ++ .{low_mouth})) },
+        .{ .char = 0x2639, .layers = face(&(eyes ++ .{line("M9.500 24q6.500-6.500 13 0", ink, 2)})) },
+        .{ .char = 0x1f62e, .layers = face(&(eyes ++ .{fill(oval(16, 22, 2.8, 3.4), ink)})) },
+        .{ .char = 0x1f632, .layers = face(&.{ eyes[0], eyes[1], line("M8 8.500q2.500-2 5.500-.5M18.500 8q3-1.500 5.500.5", ink, 1.5), fill(oval(16, 22, 4.2, 4.6), ink), fill("M12.700 19.200h6.600q-1-1.800-3.300-1.800t-3.300 1.800z", white) }) },
+        .{ .char = 0x1f633, .layers = face(&.{ fill(oval(8, 20, 3.4, 2.1), 0xff8a70), fill(oval(24, 20, 3.4, 2.1), 0xff8a70), fill(dot(10.5, 13, 3.9), white), fill(dot(21.5, 13, 3.9), white), fill(dot(10.5, 13, 1.9), ink), fill(dot(21.5, 13, 1.9), ink), line("M13 23h6", ink, 2) }) },
+        .{ .char = 0x1f97a, .layers = face(&.{ fill(dot(10, 14.5, 4.2), ink), fill(dot(22, 14.5, 4.2), ink), fill(dot(8.7, 13, 1.5), white), fill(dot(20.7, 13, 1.5), white), fill(dot(11.5, 16.5, 0.9), white), fill(dot(23.5, 16.5, 0.9), white), line("M7 8.500q3-.2 5-2.200M25 8.500q-3-.2-5-2.200", ink, 1.5), line("M13.500 23.500q2.500-2 5 0", ink, 1.8) }) },
+        .{ .char = 0x1f628, .layers = faceIn(yellow, 0x8fb8e8, &(eyes ++ .{ fill(oval(16, 22.5, 3.6, 3), ink), line("M7.500 9.500q3-.3 5-2.300M24.500 9.500q-3-.3-5-2.300", ink, 1.5) })) },
+        .{ .char = 0x1f630, .layers = faceIn(yellow, 0x8fb8e8, &(eyes ++ .{ low_mouth, line("M7.500 9.500q3-.3 5-2.300M24.500 9.500q-3-.3-5-2.300", ink, 1.5), fill("M4.500 11c-1.700 2.500-2.500 3.700-2.500 5a2.500 2.500 0 0 0 5 0c0-1.300-.8-2.500-2.500-5z", blue) })) },
+        .{ .char = 0x1f625, .layers = face(&(eyes ++ .{ low_mouth, line("M7.500 9.500q3-.3 5-2.300M24.500 9.500q-3-.3-5-2.300", ink, 1.5), fill("M24 17.500c-1.700 2.500-2.500 3.700-2.500 5a2.500 2.500 0 0 0 5 0c0-1.300-.8-2.500-2.500-5z", blue) })) },
+        .{ .char = 0x1f613, .layers = face(&.{ line("M8 14.500q3 2.500 6 0M18 14.500q3 2.500 6 0", ink, 2), low_mouth, fill("M6 5c-2 2.800-2.800 4-2.800 5.400a2.800 2.800 0 0 0 5.600 0c0-1.400-.8-2.600-2.800-5.400z", blue) }) },
+        .{ .char = 0x1f629, .layers = face(&.{ line("M8 12.500q4 .5 5.500 3.500M24 12.500q-4 .5-5.500 3.500", ink, 2), fill("M9.500 25q0-6 6.500-6t6.500 6q-6.500-2.500-13 0z", ink) }) },
+        .{ .char = 0x1f62b, .layers = face(&.{ squeezed, fill("M9.500 25q0-7 6.500-7t6.500 7q-6.500-1.500-13 0z", ink) }) },
+        .{ .char = 0x1f624, .layers = face(&.{ line("M8 14.500q3 2.500 6 0M18 14.500q3 2.500 6 0", ink, 2), line("M7.500 10l5.500 2M24.500 10l-5.500 2", ink, 1.8), line("M12 21q4-2.500 8 0", ink, 2), fill("M12.500 23q-4-.5-6 1t-5 1q0 3.500 3.500 3.500q1 2 3.500 1q3-1 4-6.500z", 0xe6eef8), fill("M19.500 23q4-.5 6 1t5 1q0 3.500-3.500 3.500q-1 2-3.500 1q-3-1-4-6.500z", 0xe6eef8) }) },
+        .{ .char = 0x1f620, .layers = face(&.{ eyes[0], eyes[1], line("M7.500 9l6 2.500M24.500 9l-6 2.500", ink, 2.2), low_mouth }) },
+        .{ .char = 0x1f92c, .layers = faceIn(0xf4574a, 0xd63a35, &.{ eyes[0], eyes[1], line("M7.500 9l6 2.500M24.500 9l-6 2.500", ink, 2.2), fill(box(5, 18.5, 22, 7.5, 2), dark), line("M8 20.500l3 3.500M11 20.500l-3 3.500M14.500 20.300v3M14.500 24.500v.1M18 21.500h3.500M18 23.500h3.500M24 20.500v3.500", white, 1.2) }) },
+        .{ .char = 0x1f608, .layers = &.{ fill("M4 11q-4-5-2-10q3 4 8 4zM28 11q4-5 2-10q-3 4-8 4z", 0x6a3fb0), fill(box(3, 4, 26, 26, 10), 0x9b6be0), fill("M3 18v2a10 10 0 0 0 10 10h6a10 10 0 0 0 10-10v-2a10 9 0 0 1-10 8h-6a10 9 0 0 1-10-8z", 0x7d4cc6), line("M8 11l5.500 2.500M24 11l-5.500 2.500", 0x2b1545, 2), fill(oval(11.5, 15.5, 1.8, 2.2), 0x2b1545), fill(oval(20.5, 15.5, 1.8, 2.2), 0x2b1545), line("M10 21q6 5 12 0", 0x2b1545, 2) } },
+        .{ .char = 0x1f921, .layers = &.{ fill(dot(5, 11, 5), red), fill(dot(27, 11, 5), red), fill(box(4, 3, 24, 27, 11), 0xfdf0e2), fill("M9 9.500l2-3l2 3v8l-2 2.500l-2-2.500zM19 9.500l2-3l2 3v8l-2 2.500l-2-2.500z", 0x8fd0ff), fill(oval(11, 13, 1.7, 2.3), ink), fill(oval(21, 13, 1.7, 2.3), ink), fill(dot(16, 17.5, 3), red), fill("M8 20.500q8 4 16 0q-.5 7-8 7t-8-7z", red), line("M10.500 23q5.500 2.500 11 0", white, 1.6) } },
+        .{ .char = 0x1f913, .layers = face(&.{ line("M13.500 13.500h5M5.500 12h-2.500M26.500 12h2.500", dark, 1.6), fill(dot(9.7, 13.5, 4.5), white), fill(dot(22.3, 13.5, 4.5), white), line(dot(9.7, 13.5, 4.5), dark, 1.7), line(dot(22.3, 13.5, 4.5), dark, 1.7), fill(oval(10, 13.7, 1.6, 2.1), ink), fill(oval(22, 13.7, 1.6, 2.1), ink), line("M10 21q6 4.500 12 0", ink, 2), fill(box(13.5, 22.3, 5, 3.4, 0.8), white) }) },
+        .{ .char = 0x1f480, .layers = &.{ fill("M16 2c8 0 13 5 13 12c0 4-1.500 6.500-4.500 8l-.5 5q-.3 3-3 3h-10q-2.700 0-3-3l-.5-5c-3-1.500-4.500-4-4.500-8c0-7 5-12 13-12z", 0xe9ecf3), fill(oval(10.5, 14.5, 3.6, 4), dark), fill(oval(21.5, 14.5, 3.6, 4), dark), fill("M16 18.500l2 3.500h-4z", dark), line("M12.500 25.500v4M16 25.500v4M19.500 25.500v4", 0x9aa2b3, 1.4) } },
+        .{ .char = 0x1f4a9, .layers = &.{ fill("M15 1.500q6 1.500 5 7q4.500 1 3.500 6q5 1.500 4 6q3.500 2 2 6q-1 3.500-5 3.500h-17q-4 0-5-3.500q-1.500-4 2-6q-1-4.500 4-6q-1-5 3.500-6q3.500-2 3-7z", 0x8d5a35), line("M10.500 14.500q6 2 11-.5M7.500 21q9 2.500 17 0", 0x70432a, 1.4), fill(oval(12, 17.5, 2.1, 2.6), white), fill(oval(20, 17.5, 2.1, 2.6), white), fill(dot(12.3, 18, 1.1), ink), fill(dot(19.7, 18, 1.1), ink), fill("M11 23.500q5 1.500 10 0q-1 4-5 4t-5-4z", white) } },
+        .{ .char = 0x1f47b, .layers = &.{ fill("M4 28v-14q0-12 12-12t12 12v14q-1 2.500-3 .5t-3.500 0t-3 0t-2.500 0t-3 0t-3 0t-3 0t-3-.5z", 0xeef1f8), fill(oval(11.5, 13, 2.1, 3), dark), fill(oval(20.5, 13, 2.1, 3), dark), fill(oval(16, 20.5, 2.6, 3.4), dark), fill(oval(8, 18, 1.8, 1.2), pink), fill(oval(24, 18, 1.8, 1.2), pink) } },
+        .{ .char = 0x1f47d, .layers = &.{ fill("M16 1.500c8.500 0 12.500 5.500 12.500 11.500c0 7.500-7.500 17.500-12.500 17.500s-12.500-10-12.500-17.500c0-6 4-11.500 12.500-11.500z", 0xa9dba0), fill("M6 12q6 0 8 7q-7 1-8-7zM26 12q-6 0-8 7q7 1 8-7z", dark), line("M13.500 25q2.500 1.500 5 0", 0x4d7f48, 1.6) } },
+        .{ .char = 0x1f916, .layers = &.{ line("M16 2.500v5", 0x8e95a3, 2), fill(dot(16, 3, 2.3), red), fill(box(1, 13, 4, 9, 1.6), 0x6d7686), fill(box(27, 13, 4, 9, 1.6), 0x6d7686), fill(box(4, 6.5, 24, 22, 5), 0xa9b3c5), fill(box(7, 10.5, 18, 8, 3), dark), fill(dot(11.8, 14.5, 2.2), 0x57e0ff), fill(dot(20.2, 14.5, 2.2), 0x57e0ff), fill(box(9.5, 22, 13, 3.6, 1.4), dark), line("M13 22v3.600M16 22v3.600M19 22v3.600", 0xa9b3c5, 1) } },
+        // Hands.
+        .{ .char = 0x1f44c, .layers = &.{ line("M16 17l1.500-13M20.500 17.500l3.800-11.500M23.500 20l4.500-8", yellow, 4), fill("M13 17q7-3 13 1.500q0 7.500-4 11.500h-9q-4.500-3.500-5-8z", yellow), line(oval(10, 15.5, 5, 5.2), yellow, 3.6), line("M9 21q4 1.500 6.500-2", 0xc98a1b, 1.2) } },
+        .{ .char = 0x270c, .layers = &.{ line("M13 17l-4-13M18 17l4-13", yellow, 4.4), fill(box(7.5, 15, 17, 15, 6), yellow), fill("M8 20q0-3.500 4-3.500h6.500q2.500.3 2 2.700t-3 2.300h-3.500q-.5 3.500-3 4.500z", 0xffbf33), line("M17.500 21.500q2 .5 2.500 2.500", 0xc98a1b, 1.2) } },
+        .{ .char = 0x270b, .layers = &palm },
+        .{ .char = 0x1f44a, .layers = &.{ fill(box(3, 8, 26, 19, 7), yellow), line("M9.500 9v8M16 8.500v8M22.500 9v8", shade, 1.5), fill("M6 18h15q3.500.3 3.500 3t-3.500 3h-9q-5 0-6-6z", 0xffbf33), line("M12 21h8", 0xc98a1b, 1.1) } },
+        .{ .char = 0x1f449, .layers = &.{ fill(box(17, 10, 13, 4.6, 2.3), yellow), fill(box(5, 9, 16, 17, 5), yellow), fill("M8 11l6-4.500q2.500-1.500 3.500.5t-1.500 3.500l-3 2.500z", 0xffbf33), line("M14.500 17.500h6M14.500 21.500h5.500", shade, 1.4), fill(box(1.5, 9.5, 5, 16.5, 1.6), blue) } },
+        .{ .char = 0x1f448, .layers = &.{ fill(box(2, 10, 13, 4.6, 2.3), yellow), fill(box(11, 9, 16, 17, 5), yellow), fill("M24 11l-6-4.500q-2.500-1.500-3.500.5t1.500 3.500l3 2.500z", 0xffbf33), line("M17.500 17.500h-6M17.500 21.500h-5.500", shade, 1.4), fill(box(25.5, 9.5, 5, 16.5, 1.6), blue) } },
+        .{ .char = 0x1f446, .layers = &pointing },
+        .{ .char = 0x1f447, .layers = turned(&pointing) },
+        // Hearts.
+        .{ .char = 0x1f9e1, .layers = bigHeart(0xff8a2b, 0xffb87a) },
+        .{ .char = 0x1f49b, .layers = bigHeart(0xffcb3d, 0xffe68f) },
+        .{ .char = 0x1f49a, .layers = bigHeart(0x2fae5e, 0x86dba4) },
+        .{ .char = 0x1f499, .layers = bigHeart(0x3b8df0, 0x93c6ff) },
+        .{ .char = 0x1f49c, .layers = bigHeart(0x9b6be0, 0xcbb0f5) },
+        .{ .char = 0x1f5a4, .layers = bigHeart(0x3a3d47, 0x7c8292) },
+        .{ .char = 0x1f90d, .layers = bigHeart(0xe9ecf3, white) },
+        .{ .char = 0x1f90e, .layers = bigHeart(0x8d5a35, 0xc0936f) },
+        .{ .char = 0x1f494, .layers = &.{ heart(16, 16.5, 13, red), line("M16.500 7l-3.500 6.500l5.500 4l-4 5l1.500 6.500", 0x5a0f1c, 1.8) } },
+        .{ .char = 0x1f495, .layers = &.{ heart(12, 19.5, 10, 0xff6b9a), heart(24, 8.5, 6.5, 0xff8fb3) } },
+        // Animals and plants.
+        .{ .char = 0x1f436, .layers = &.{ fill(box(5, 4, 22, 25, 10), 0xd9a066), fill("M7 4.500q-6-.5-6 7.500t4 8.500q3-1 4-8zM25 4.500q6-.5 6 7.500t-4 8.500q-3-1-4-8z", 0x8f5a2c), fill(oval(16, 22, 6.5, 6), 0xfbeedd), fill(oval(11.5, 13.5, 1.7, 2.2), ink), fill(oval(20.5, 13.5, 1.7, 2.2), ink), fill(oval(16, 18.8, 2.7, 1.9), ink), line("M16 20.500v2M12.500 23q2 1.500 3.500-.5q1.500 2 3.500.5", ink, 1.3) } },
+        .{ .char = 0x1f431, .layers = &.{ fill("M4 3.500q0-2 2-1l7 4.500h-9zM28 3.500q0-2-2-1l-7 4.500h9z", 0xf0a04b), fill(box(3, 5.5, 26, 24, 10.5), 0xf0a04b), line("M16 6v4M11.500 6.500v3M20.500 6.500v3", 0xc4742a, 1.7), fill(oval(10.5, 15.5, 1.9, 2.6), ink), fill(oval(21.5, 15.5, 1.9, 2.6), ink), fill("M14 19.500h4l-2 2.300z", 0xe0566e), line("M12.500 23q2 1.500 3.500-.8q1.500 2.300 3.500.8", ink, 1.3), line("M2 18.500l5 1M2 23l5-1M30 18.500l-5 1M30 23l-5-1", 0xfbe3c4, 1) } },
+        .{ .char = 0x1f43c, .layers = &.{ fill(dot(6.5, 7, 4.8), dark), fill(dot(25.5, 7, 4.8), dark), fill(box(3, 4, 26, 25.5, 12), 0xf2f4f9), fill(oval(10, 15.5, 3.7, 4.4), dark), fill(oval(22, 15.5, 3.7, 4.4), dark), fill(dot(10.8, 15, 1.4), white), fill(dot(21.2, 15, 1.4), white), fill(oval(16, 20.5, 2.3, 1.6), dark), line("M13 23.800q3 2.200 6 0", dark, 1.4) } },
+        .{ .char = 0x1f98a, .layers = &.{ fill("M3 2l9 6h8l9-6q2.500 9 0 15q-3 9-13 13q-10-4-13-13q-2.500-6 0-15z", 0xf07a2b), fill("M3 17q8 0 13 13q-10-4-13-13zM29 17q-8 0-13 13q10-4 13-13z", 0xfdf0e2), fill("M5 5l4.500 3.500l-4 3zM27 5l-4.500 3.500l4 3z", 0x5b2f17), fill(oval(10.5, 15, 1.6, 2), ink), fill(oval(21.5, 15, 1.6, 2), ink), fill(oval(16, 28.3, 2.4, 1.9), ink) } },
+        .{ .char = 0x1f427, .layers = &.{ fill(box(5, 2, 22, 26, 10.5), 0x343a4a), fill("M16 9q3-3.500 6-1.500t1 6q3 13-7 13t-7-13q-2-4 1-6t6 1.500z", 0xf2f4f9), fill(dot(12.5, 11.5, 1.4), ink), fill(dot(19.5, 11.5, 1.4), ink), fill("M13 14h6l-3 3.500z", 0xffa62b), fill(oval(11.5, 28.5, 4, 1.8), 0xffa62b), fill(oval(20.5, 28.5, 4, 1.8), 0xffa62b) } },
+        .{ .char = 0x1f338, .layers = &.{ fill(dot(16, 7.5, 5.6), 0xffa6c4), fill(dot(24.5, 13.8, 5.6), 0xffa6c4), fill(dot(21.3, 24, 5.6), 0xffa6c4), fill(dot(10.7, 24, 5.6), 0xffa6c4), fill(dot(7.5, 13.8, 5.6), 0xffa6c4), fill(dot(16, 17, 5.5), 0xff7faa), fill(dot(16, 17, 2.6), 0xffd23f) } },
+        .{ .char = 0x1f339, .layers = &.{ line("M16 17q1 8-1 13", 0x2f8a4a, 2.2), fill("M16 25q7-1 8.500-6.500q-7-1-8.500 6.500zM15.500 28q-6-1-7-6q6 0 7 6z", 0x3da866), fill("M7.500 5q4 1 8.500-3.500q4.500 4.500 8.500 3.500q1.500 13-8.500 14q-10-1-8.500-14z", red), line("M11.500 8q4.500 4.500 9 0M16 10.500v5", 0xa81c33, 1.6) } },
+        .{ .char = 0x1f340, .layers = &.{ line("M16 16q1 8 5 14", 0x2f8a4a, 2.2), heart(9.5, 9.5, 7, 0x3da866), heart(22.5, 9.5, 7, 0x4fbf6b), heart(9.5, 21, 7, 0x4fbf6b), heart(22.5, 21, 7, 0x3da866) } },
+        // Weather and sky.
+        .{ .char = 0x2b50, .layers = &.{ fill(five(16, 17, 15), 0xffc233), line("M11 13.500l2.500-.5l1.500-3.500", 0xffe6a0, 1.8) } },
+        .{ .char = 0x1f308, .layers = &.{ line("M3 26a13 13 0 0 1 26 0", 0xf0483e, 3), line("M6 26a10 10 0 0 1 20 0", 0xffb52e, 3), line("M9 26a7 7 0 0 1 14 0", 0x35b765, 3), line("M12 26a4 4 0 0 1 8 0", 0x3b8df0, 3), fill(box(0.5, 23, 9, 6, 3), 0xe6eef8), fill(box(22.5, 23, 9, 6, 3), 0xe6eef8) } },
+        .{ .char = 0x2601, .layers = &.{ fill("M8.500 26a7 7 0 0 1-.5-14a9 9 0 0 1 17-1a7.500 7.500 0 0 1-.5 15z", 0xdfe6f1), fill("M1.700 20a7 7 0 0 0 6.800 6h16a7.500 7.500 0 0 0 7-6.500a9 6 0 0 1-7.500 3.500h-14.500a9 7 0 0 1-7.800-3z", 0xbcc8da) } },
+        .{ .char = 0x2744, .layers = &.{line("M16 2v28M4 9l24 14M28 9l-24 14M12 4l4 4l4-4M12 28l4-4l4 4M4 14l5.500-1.500l-1.500-5.500M28 18l-5.500 1.500l1.500 5.500M28 14l-5.500-1.500l1.500-5.500M4 18l5.500 1.500l-1.500 5.500", 0x5bb8f5, 2.1)} },
+        .{ .char = 0x1f4a5, .layers = &.{ fill("M16 1l3 7l6.500-4l-1.500 7.500l7 .5l-5 5l5 5.500l-7.500.5l1 7.500l-6-4l-3.500 5.500l-3-6l-6.500 3.500l1.500-7l-7-1l5.500-5l-4.500-6l7.500 0l-1.500-7l6 3.500z", 0xff6a2b), fill("M16 8l2 5l4.500-1.500l-1.500 4l4 2.500l-4.500 1l.5 4.500l-4-2.500l-3.500 3l-.5-4.500l-4.500-1l3.500-3l-2-4l4.500.500z", 0xffd23f) } },
+        .{ .char = 0x1f4a4, .layers = &.{line("M4 15h9l-9 12h9M16 8.500h6.500l-6.500 8.500h6.500M24.500 3h4.500l-4.500 6h4.500", blue, 2.6)} },
+        // Food and parties.
+        .{ .char = 0x1f382, .layers = &.{ line("M9.500 6.500v6M16 6.500v6M22.500 6.500v6", 0x8fd0ff, 2.2), fill(oval(9.5, 4, 1.4, 2.2), 0xffb52e), fill(oval(16, 4, 1.4, 2.2), 0xffb52e), fill(oval(22.5, 4, 1.4, 2.2), 0xffb52e), fill(box(3, 11.5, 26, 17, 4), 0xf7c98b), fill("M3 16q0-4.500 4.500-4.500h17q4.500 0 4.500 4.500v2.500q-2 3.500-4.300 0q-2.200 4-4.400 0q-2.200 3.500-4.300 0q-2.200 4-4.400 0q-2.200 3.500-4.300 0q-2.200 3-4.300 0z", 0xff8fb3), line("M3.500 25h25", 0xe0186c, 1.8), line("M1.500 29.500h29", 0xd7dbe4, 2) } },
+        .{ .char = 0x1f381, .layers = &.{ fill(box(4, 13, 24, 17, 2.5), 0xe8364f), fill(box(2.5, 9, 27, 6.5, 2), 0xff5a6e), fill("M13.500 9h5v21h-5z", 0xffd23f), line("M16 8.500q-8 .5-8-3t4-2.500t4 5.500q0-4.500 4-5.500t4 2.500t-8 3z", 0xffd23f, 2.2) } },
+        .{ .char = 0x1f37a, .layers = &.{ line("M23 13h2.500q3 0 3 3v5q0 3-3 3h-2.500", 0xd7dbe4, 2.8), fill(box(5, 9, 18, 21, 3), 0xffb52e), line("M10 15v10M14 15v10M18 15v10", 0xffdc85, 1.8), fill("M3.500 9.500q0-4 4-4q1.500-3.500 5.500-2.500q3-2 5.500.5q5.500-1 5.500 4q0 4-4 4h-5v4q-1.500 2-3 0v-4h-5q-3.500 0-3.500-2z", 0xf7f4ea) } },
+        .{ .char = 0x1f354, .layers = &.{ fill("M2.500 14q0-11 13.500-11t13.500 11z", 0xe0a04b), line("M10 7.500h.1M16 6h.1M21.500 8h.1M13 10.500h.1M19 11h.1", 0xfbeac4, 1.7), fill("M2 14h28l-2 4q-2.500 1.500-4.500-.5q-2 2.500-4.500 0q-3 2.500-5.500 0q-2.500 2-5 0q-2.500 1.500-4.500-.5z", 0x4fbf5b), fill(box(2.5, 18, 27, 5.5, 2.5), 0x7a4a2a), fill("M2.500 24.500h27q.5 5-5 5h-17q-5.500 0-5-5z", 0xe0a04b) } },
+        .{ .char = 0x1f35f, .layers = &.{ line("M8 16l-1.500-10M12.500 16v-13M17 16l.5-11M21 16l2-12M24.500 16l1.500-8", 0xffcf55, 3.6), fill("M4 12.500q12 6 24 0l-2.500 15.500q-.4 2-2.500 2h-14q-2.100 0-2.500-2z", red), fill(dot(16, 22.5, 3.2), 0xffd23f) } },
+        .{ .char = 0x1f37f, .layers = &.{ fill(dot(8, 9, 4.2), 0xfbeec2), fill(dot(16, 6.5, 5), 0xfff7db), fill(dot(24, 9, 4.2), 0xfbeec2), fill(dot(12, 11, 3.6), 0xfff7db), fill(dot(20.5, 11, 3.6), 0xfff7db), fill("M4 12h24l-3 16.500q-.4 1.500-2 1.500h-14q-1.600 0-2-1.500z", 0xf4f5f9), fill("M4 12h4.800l1.700 18h-1.500q-1.600 0-2-1.500zM13.600 12h4.800l-.7 18h-3.400zM23.200 12h4.800l-3 16.500q-.4 1.500-2 1.500h-1.500z", red) } },
+        .{ .char = 0x1f3c6, .layers = &.{ line("M8 6h-5q0 8 7 9M24 6h5q0 8-7 9", 0xe0a02b, 2.6), fill("M7 2.500h18v8q0 9-9 9.500q-9-.5-9-9.500z", 0xffc233), line("M11 6v5", 0xffe6a0, 2), fill(box(14, 19, 4, 6.5, 1), 0xe0a02b), fill(box(8.5, 25, 15, 5, 1.6), 0x7a4a2a) } },
+        .{ .char = 0x1f451, .layers = &.{ fill("M2.500 8l6.500 6l7-10.500l7 10.500l6.500-6l-2.500 17h-22z", 0xffc233), fill(box(4.5, 24, 23, 4.5, 1.5), 0xe0a02b), fill(dot(16, 19, 2.3), red), fill(dot(9.3, 20, 1.6), blue), fill(dot(22.7, 20, 1.6), blue), fill(dot(2.8, 7.5, 1.8), 0xffc233), fill(dot(16, 3.5, 1.9), 0xffc233), fill(dot(29.2, 7.5, 1.8), 0xffc233) } },
+        // Things.
+        .{ .char = 0x26bd, .layers = &.{ fill(dot(16, 16, 14), 0xf4f5f9), line(dot(16, 16, 13.3), 0xb9bec9, 1.4), fill("M16 10l5.700 4.200l-2.200 6.700h-7l-2.200-6.700z", dark), fill("M12 3l4 2.500l4-2.500q-4-1.500-8 0zM3 12l1.500 5l-2 3.500q-1.500-4 .5-8.500zM29 12l-1.500 5l2 3.500q1.500-4-.5-8.500zM7 26l5-.5l1.500 4q-4-.5-6.500-3.500zM25 26l-5-.5l-1.500 4q4-.5 6.500-3.500z", dark), line("M16 10v-4.500M21.500 14.200l6-1.500M19.500 21l2.500 4.500M12.500 21l-2.500 4.500M10.500 14.200l-6-1.500", dark, 1.3) } },
+        .{ .char = 0x1f3b5, .layers = &.{ line("M12 23.500v-17l14-3.500v16.500", 0x5f7de8, 3), line("M12 9.500l14-3.500", 0x5f7de8, 4), fill(oval(8.5, 24.5, 5, 4), 0x5f7de8), fill(oval(22.5, 20.5, 5, 4), 0x5f7de8) } },
+        .{ .char = 0x1f4f7, .layers = &.{ fill("M10 8l2-3.500h8l2 3.500z", 0x4a5060), fill(box(2, 7, 28, 20, 4), 0x5a6172), fill(dot(16, 17.5, 7.5), 0xdfe3ec), fill(dot(16, 17.5, 5.6), dark), fill(dot(16, 17.5, 3), 0x4aa8ff), fill(dot(14.8, 16, 1.1), white), fill(box(23.5, 10, 4, 2.6, 0.8), 0xffd23f) } },
+        .{ .char = 0x1f4bb, .layers = &.{ fill(box(4, 4, 24, 18, 2.5), 0x4a5060), fill(box(6, 6, 20, 14, 1), 0x8fd0ff), line("M9 10h8M9 13h11M9 16h5", white, 1.4), fill("M1 24h30q0 4-4 4h-22q-4 0-4-4z", 0xb4bccb), fill(box(12.5, 24, 7, 1.7, 0.7), 0x8a93a5) } },
+        .{ .char = 0x1f4f1, .layers = &.{ fill(box(7, 1, 18, 30, 4), 0x343a4a), fill(box(9, 3.5, 14, 25, 2), 0x6db7ff), fill(box(11, 6, 4, 4, 1), 0xffd23f), fill(box(17, 6, 4, 4, 1), 0x2fd180), fill(box(11, 12, 4, 4, 1), 0xff5a6e), fill(box(17, 12, 4, 4, 1), white), line("M13.500 26h5", white, 1.4) } },
+        .{ .char = 0x1f4a1, .layers = &.{ fill("M16 1.500c6 0 10 4.300 10 9.800c0 4.700-3.500 6.700-4.500 11.200h-11c-1-4.500-4.500-6.500-4.500-11.200c0-5.500 4-9.800 10-9.800z", 0xffd84f), line("M13 21l-1.500-7.500l4.500 2l4.500-2l-1.500 7.500", 0xe08a1b, 1.4), fill(box(11, 22.5, 10, 6, 1.6), 0x8e95a3), line("M11.500 25.500h9", 0x5a6172, 1.3), fill("M13.500 28.500h5q-.5 2-2.500 2t-2.500-2z", 0x5a6172) } },
+        .{ .char = 0x1f512, .layers = &.{ line("M9.500 15v-5a6.500 6.500 0 0 1 13 0v5", 0x97a1b4, 3.4), fill(box(5, 14, 22, 16, 3.5), 0xffb52e), fill(dot(16, 20.5, 2.4), 0x7a4a1b), line("M16 21v4", 0x7a4a1b, 2.2) } },
+        .{ .char = 0x1f511, .layers = &.{ line("M13 19l14.500-14.500M22 10l4 4M25.500 6.500l3 3", 0xf0a92e, 3.4), line(dot(9, 23, 5.5), 0xf0a92e, 3.8) } },
+        .{ .char = 0x23f0, .layers = &.{ line("M8 27l-2.500 3M24 27l2.500 3", 0x5a6172, 2.4), fill(dot(6.5, 6.5, 4.5), red), fill(dot(25.5, 6.5, 4.5), red), fill(dot(16, 17.5, 12.3), red), fill(dot(16, 17.5, 9.5), white), line("M16 11.500v6l4 2.500", dark, 2) } },
+        .{ .char = 0x1f4cc, .layers = &.{ line("M12 20l-9 9", 0x97a1b4, 2.2), fill("M19 2l11 11l-3 1.500l-1.500-.5l-5 5q1 4-1.500 6.500l-12.500-12.500q2.500-2.500 6.500-1.500l5-5l-.5-1.500z", red), line("M19.500 7.500l-5 5", 0xff8494, 1.8) } },
+        .{ .char = 0x2753, .layers = &.{ line("M9 10a7 7 0 1 1 11 6q-4 2.500-4 5.500", red, 4.2), fill(dot(16, 27.5, 2.7), red) } },
+        .{ .char = 0x2757, .layers = &.{ fill("M12.500 4q0-2.500 3.500-2.500t3.500 2.500l-1 15.500q-.2 2-2.500 2t-2.500-2z", red), fill(dot(16, 27, 3.2), red) } },
+        .{ .char = 0x26a0, .layers = &.{ fill("M13.400 3.500q2.600-4 5.200 0l11.700 21q2 4.500-2.600 4.500h-23.400q-4.600 0-2.600-4.500z", 0xffc233), line("M16 11v8", dark, 3.2), fill(dot(16, 24.3, 1.9), dark) } },
+        .{ .char = 0x1f697, .layers = &.{ fill("M7 14l2-7q.7-2 3-2h8q2.300 0 3 2l2 7z", red), fill("M9 13.500l1.500-5q.3-1 1.500-1h8q1.200 0 1.500 1l1.500 5z", 0xbfe3ff), fill(box(2.5, 13, 27, 11.5, 4), red), fill(dot(7.5, 18, 2.1), 0xffe07a), fill(dot(24.5, 18, 2.1), 0xffe07a), fill(box(11.5, 17.5, 9, 3.5, 1.2), 0xa81c33), fill(box(4, 23, 5.5, 5.5, 1.6), dark), fill(box(22.5, 23, 5.5, 5.5, 1.6), dark) } },
+        .{ .char = 0x1f3e0, .layers = &.{ fill(box(22, 4, 4, 9, 0.8), 0xa8553a), fill(box(5.5, 13, 21, 17, 1.6), 0xfbeedd), fill("M14.400 2.600q1.600-1.400 3.200 0l12.900 11.400q1 2-1.500 2h-26q-2.500 0-1.500-2z", 0xd9533f), fill(box(8.5, 19, 6, 6, 0.8), 0x8fd0ff), fill(box(18, 19, 6, 11, 0.8), 0x7a4a2a) } },
     };
 }
 
