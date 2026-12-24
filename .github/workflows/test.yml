@@ -1,0 +1,66 @@
+name: Test
+on:
+  push:
+    branches: [main]
+    paths-ignore: [release.txt, '**.md']
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  QUIKK_NO_SEEDS: '1'
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # The repository uses SHA-256, which git itself notices when it clones.
+      - run: |
+          git clone -q -c core.autocrlf=false --no-checkout "https://github.com/$GITHUB_REPOSITORY" .
+          git fetch -q origin "$GITHUB_REF"
+          git checkout -q "$GITHUB_SHA"
+      - uses: ./.github/actions/zig
+      - name: Build
+        run: |
+          .github/run.sh <<< "zig build test"
+          .github/run.sh <<< "zig build install node -Dtesting=true"
+          .github/run.sh <<< "zig build node"
+      - name: Build a second version, to update to
+        run: |
+          case "$RUNNER_OS" in
+            macOS) .github/run.sh <<< "zig build install -Dtesting=true -Dversion=0.2.0 -p new" ;;
+            Linux) .github/run.sh <<< "zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -p old
+              zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -Dversion=0.2.0 -p new" ;;
+          esac
+      - name: Nodes and relays
+        if: runner.os != 'Windows'
+        run: |
+          .github/run.sh <<< "node native/test/peers.ts
+            node native/test/ban.ts
+            node native/test/mail.ts"
+          .github/run.sh <<< "node native/test/relay.ts
+            node native/test/hide.ts
+            node native/test/disk.ts"
+      - name: Windows of the app
+        run: |
+          case "$RUNNER_OS" in
+            macOS)
+              .github/run.sh <<< "node native/test/app.ts
+                node native/test/channels.ts
+                node native/test/update.ts new" ;;
+            Linux)
+              .github/run.sh <<< "QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/channels.ts
+                node native/test/update-relay.ts old new" ;;
+            Windows)
+              .github/run.sh <<< "QUIKK_APP=$(cygpath -m "$PWD")/zig-out/bin/quikk-test.exe node native/test/channels.ts" ;;
+          esac

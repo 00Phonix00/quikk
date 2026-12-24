@@ -5,3 +5,7 @@ dist
 zig-out
 .zig-cache
 zig-pkg
+release
+/build-*
+/old
+/new

@@ -1,12 +1,13 @@
 # A Quikk relay on a Linux server. Put the program at /usr/local/bin/quikk and this file in
 # /etc/systemd/system, then: systemctl enable --now quikk-relay
+# With --update it installs signed new versions into its own folder and runs them from there.
 [Unit]
 Description=Quikk relay
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/quikk --headless --port 47110 --data /var/lib/quikk-relay --storage 1024
+ExecStart=/usr/local/bin/quikk --headless --port 47110 --data /var/lib/quikk-relay --storage 1024 --update
 Restart=on-failure
 RestartSec=5
 

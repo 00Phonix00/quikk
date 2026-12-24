@@ -3,13 +3,26 @@
 Chat with servers, channels and direct messages, and no company in the middle. Messages go
 between the people in the conversation, encrypted.
 
-## Run it
+## Get it
 
-Needs macOS on Apple silicon and Zig 0.17.
+The [latest release](https://github.com/00Phonix00/quikk/releases/latest) has it for macOS 13 and
+newer, Windows and Linux, each for ARM and Intel or AMD. It is not signed with a developer account,
+so each system asks once:
+
+- **macOS**: move Quikk to Applications and open it. Then go to System Settings, Privacy & Security,
+  and choose "Open Anyway".
+- **Windows**: choose "More info", then "Run anyway".
+- **Linux**: `chmod +x Quikk-linux-*.AppImage`, then open it.
+
+## Build it
+
+Needs Zig 0.17. On macOS this builds the app and opens it:
 
 ```bash
 zig build run
 ```
+
+Elsewhere, `zig build` puts the program in `zig-out/bin`.
 
 `pnpm dev` starts a browser demo of the same design with made-up people. It connects to nobody.
 
@@ -35,27 +48,63 @@ Fresh installs start with the relays listed in `native/core/seeds.txt` when the 
 learn about others by themselves. You can also add one in Settings, under Relays. Without any relay, people can still choose "Shown to friends" in
 Settings, under Privacy, and connect directly, which shows friends their address.
 
+## Servers
+
+Whoever makes a server owns it. Right-click a person to kick or ban them, and a channel to rename it,
+delete it, or set a cooldown, which is how long everybody else waits between two messages. Everybody's
+app checks who signed such a change, and leaves out messages that came too fast.
+
+## Updates
+
+Quikk can install new versions by itself. That is off until you turn it on, when it asks at the start
+or in Settings, under Updates. It then asks GitHub once when it starts. Word of a new version also
+spreads from app to app and through relays, so it does not have to keep asking.
+
+A version is only installed if `release.txt` lists it, signed with a key that is not on GitHub. So
+nobody who gets into the GitHub account, or runs a relay, can hand out a version of their own.
+
+To make a release, set the version in `build.zig.zon` and push a tag such as `v0.2.0`. When GitHub has
+built it, sign it on the computer with the key, then commit and push `release.txt`:
+
+```bash
+node tools/release.ts sign v0.2.0
+```
+
 ## Relays
 
 If others can reach your computer, the app asks whether it may be a relay and says what that costs.
 It relays for nobody until you agree, and you can change your mind in Settings.
 
-A server can run nothing but a relay. Build one file and copy it over (`aarch64-linux-musl` for ARM):
+### Run one on a server
+
+The more there are, the better: each makes it harder to see who talks to whom, and Quikk keeps working
+when one goes away. The smallest Linux server will do. Let TCP port 47110 through its firewall, then
+get the program (`aarch64` instead of `x86_64` for ARM):
 
 ```bash
-zig build -Dtarget=x86_64-linux-musl
+sudo curl -fLo /usr/local/bin/quikk https://github.com/00Phonix00/quikk/releases/latest/download/quikk-relay-linux-x86_64
 ```
-
-Then start it there, and let TCP port 47110 through the firewall:
 
 ```bash
-./quikk --headless
+sudo chmod +x /usr/local/bin/quikk
 ```
 
-To keep it running, use the service in `tools/quikk-relay.service`.
+Then the service, which starts it now and whenever the server starts, and keeps it up to date:
 
-It says whether others can reach it, once it knows another relay (`--relay host:port`). `--help`
-lists the other options. A call between two people uses about 100 MB an hour, and waiting messages
+```bash
+sudo curl -fLo /etc/systemd/system/quikk-relay.service https://raw.githubusercontent.com/00Phonix00/quikk/main/tools/quikk-relay.service
+```
+
+```bash
+sudo systemctl enable --now quikk-relay
+```
+
+`journalctl -u quikk-relay` says whether others can reach it. It finds the other relays by itself, and
+they tell everybody about it. To have fresh installs start with it too, add its address to
+`native/core/seeds.txt` in a pull request.
+
+Without `--update` in the service it only changes when you replace it. `quikk --help` lists the other
+options. A call between two people uses about 100 MB an hour, and waiting messages
 take up to 4 GB of disk space, or what `--storage` says.
 
 ## Where things are
@@ -86,7 +135,8 @@ To test the desktop interface with two copies of the app, which stay invisible, 
 Your account is a key that is made on your computer. It is kept in the keychain (macOS), the keyring
 (Linux) or encrypted for your account (Windows), and everything Quikk saves is encrypted with it.
 
-Settings, Recovery shows the key as 24 words. They are the only way back when the computer is gone.
+Settings, Recovery shows the key as 24 words, after you type "quikk" and your computer has asked for
+its password. They are the only way back when the computer is gone.
 The same page saves a backup file with your friends, servers and messages, which only those words
 open. On a new computer, choose "Restore an account" when Quikk starts.
 
@@ -103,6 +153,10 @@ developer account. Choose "Always Allow".
 - Relays see when data flows and roughly how much, though not what it is.
 - A relay gives up on a message after 30 days, or sooner when its storage is full.
 - The windows on Linux and Windows are new, and nobody has used them yet.
+- A cooldown goes by the times that people sign. Somebody with a changed app could make those up, so
+  ban whoever does.
+- Deleted channels and messages disappear from the app, but a changed one could still show them.
+- A message you write just before closing Quikk may only leave the next time you open it.
 - A server invite cannot be taken back. Whoever has one can also read what waits at relays for that
   server, so treat it like a key.
 - Somebody who has your key can connect as you, and friends' apps then send them your conversations.
@@ -115,3 +169,13 @@ developer account. Choose "Always Allow".
 - Files from versions before the encryption are deleted, but a disk or an old backup of it can still
   hold copies.
 - An account works on one computer at a time.
+
+## Licence and credits
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): use it, change it and share it, but not to make money.
+
+- Sounds: a real marimba from the [Versilian Studios Chamber Orchestra](https://github.com/sgossner/VSCO-2-CE),
+  Community Edition (CC0)
+- Letters: Bricolage Grotesque and Hanken Grotesk (SIL Open Font License, in `native/husk/fonts`)
+- Icons: [Lucide](https://lucide.dev) (ISC)
+- Recovery words: the English list of BIP 39

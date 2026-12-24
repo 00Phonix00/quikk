@@ -1,0 +1,63 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: aarch64 }
+          - { os: macos-15-intel, arch: x86_64 }
+          - { os: windows-11-arm, arch: aarch64 }
+          - { os: windows-2025, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+          - { os: ubuntu-24.04, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - run: |
+          git clone -q -c core.autocrlf=false --no-checkout "https://github.com/$GITHUB_REPOSITORY" .
+          git fetch -q origin "$GITHUB_REF"
+          git checkout -q "$GITHUB_SHA"
+          version=$(sed -n 's/.*\.version = "\(.*\)".*/\1/p' build.zig.zon)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but build.zig.zon says $version."; exit 1; }
+      - uses: ./.github/actions/zig
+      - name: Build
+        run: .github/run.sh <<< "tools/package.sh $ARCH"
+      - name: Try it
+        run: .github/run.sh <<< "tools/try.sh $ARCH $GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.os }}
+          path: release/*
+          if-no-files-found: error
+  publish:
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - run: |
+          git clone -q -c core.autocrlf=false --no-checkout "https://github.com/$GITHUB_REPOSITORY" code
+          git -C code fetch -q origin "$GITHUB_REF"
+          git -C code checkout -q "$GITHUB_SHA"
+          [ "$(ls release | wc -l)" = 8 ] || { ls release; echo '::error::Some files are missing.'; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Quikk ${GITHUB_REF_NAME#v}" --notes-file code/tools/release-notes.md release/*
