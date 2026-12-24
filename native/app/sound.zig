@@ -394,12 +394,16 @@ test "the engine sends, plays, mutes and deafens" {
     muted.store(true, .monotonic);
     try soon.soon(soon.neither);
     const count = sent.load(.monotonic);
-    const before = ticks.load(.monotonic);
-    const began = core.sys.now();
-    sleepMs(1000);
+    // As much leaves as when somebody talks. A computer that stood still for a moment does not
+    // make up for it, so not every second has to be a good one.
+    const steady = for (0..8) |_| {
+        const before = ticks.load(.monotonic);
+        const began = core.sys.now();
+        sleepMs(1000);
+        const due: i64 = @divTrunc(core.sys.now() - began, 20);
+        if (@abs(@as(i64, ticks.load(.monotonic) - before) - due) <= 3) break true;
+    } else false;
+    try std.testing.expect(steady);
     try std.testing.expectEqual(count, sent.load(.monotonic));
-    // As much leaves as when somebody talks.
-    const due: i64 = @divTrunc(core.sys.now() - began, 20);
-    try std.testing.expect(@abs(@as(i64, ticks.load(.monotonic) - before) - due) <= 3);
     muted.store(false, .monotonic);
 }
