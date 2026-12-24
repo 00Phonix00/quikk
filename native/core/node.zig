@@ -1350,6 +1350,8 @@ pub const Node = struct {
             if (p.network) {
                 // One link each way is useful; the same node at a second address is not.
                 if (old.link.outgoing != p.link.outgoing) continue;
+                // Whoever called twice picks one. If both sides did, each could drop the other's choice.
+                if (!p.link.outgoing) continue;
                 // Neither is one that leads through the node to itself. By way of a third it is.
                 if (old.hidden != p.hidden and !eql(&(if (p.hidden) p else old).through, &id)) continue;
                 return false;

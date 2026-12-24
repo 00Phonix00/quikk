@@ -50,6 +50,7 @@ jobs:
             node native/test/mail.ts"
           .github/run.sh <<< "node native/test/relay.ts
             node native/test/hide.ts
+            node native/test/twice.ts
             node native/test/disk.ts"
       - name: Windows of the app
         run: |
