@@ -190,6 +190,8 @@ developer account. Choose "Always Allow".
 ## Licence and credits
 
 [PolyForm Noncommercial 1.0.0](LICENSE.md): use it, change it and share it, but not to make money.
+Beyond that, anyone may use the app for work and host relays, companies included. Only selling it, or
+charging for access, is not allowed.
 
 - Sounds: a real marimba from the [Versilian Studios Chamber Orchestra](https://github.com/sgossner/VSCO-2-CE),
   Community Edition (CC0)

@@ -1,3 +1,22 @@
+# Licence of Quikk
+
+Quikk is under the PolyForm Noncommercial License 1.0.0, which follows below, with these additional
+permissions from the licensor.
+
+## Additional permissions
+
+Anyone, including companies and other organizations that make money, may also:
+
+1. **Use the app for work**: install and use Quikk for any internal or business communication, with
+   colleagues, customers or anybody else.
+2. **Host relays**: run Quikk relays, for themselves or for others.
+
+Both are permitted purposes under the license below, and all its other terms apply to them. This
+includes making the copies and changes needed for these uses. It does not include selling Quikk or a
+changed version of it, or charging for access to the app or to a relay.
+
+---
+
 # PolyForm Noncommercial License 1.0.0
 
 <https://polyformproject.org/licenses/noncommercial/1.0.0>
