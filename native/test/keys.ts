@@ -5,12 +5,13 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { until, Window } from './drive.ts'
 
 const shots = process.argv[2]
 if (shots) mkdirSync(shots, { recursive: true })
 const root = mkdtempSync(join(tmpdir(), 'quikk-keys-'))
-const binary = process.env.QUIKK_APP ?? new URL('../../zig-out/QuikkTest.app/Contents/MacOS/Quikk', import.meta.url).pathname
+const binary = process.env.QUIKK_APP ?? fileURLToPath(new URL('../../zig-out/QuikkTest.app/Contents/MacOS/Quikk', import.meta.url))
 const check = (what: string, ok: boolean) => {
   if (!ok) throw new Error(`Failed: ${what}`)
   console.log(`ok  ${what}`)

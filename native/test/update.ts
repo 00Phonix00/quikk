@@ -9,6 +9,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { list } from '../../tools/release.ts'
 import { Window, until } from './drive.ts'
 
@@ -55,7 +56,7 @@ const script = (text: string) => (app: string) => {
 
 const open = (name: string, news = '/release.txt') => {
   const app = join(dir, name, 'Quikk.app')
-  cpSync(new URL('../../zig-out/QuikkTest.app', import.meta.url).pathname, app, { recursive: true })
+  cpSync(fileURLToPath(new URL('../../zig-out/QuikkTest.app', import.meta.url)), app, { recursive: true })
   // A shell in front keeps the input open while one version hands over to the next.
   const start = join(dir, name, 'data.sh')
   writeFileSync(start, `#!/bin/sh\n"${app}/Contents/MacOS/Quikk"\nsleep 60\n`, { mode: 0o755 })
@@ -131,7 +132,7 @@ try {
   check('with everything still there', (await b.sees('Ben')) && !(await b.sees('Keep Quikk up to date?')))
 
   // News travels between people, without GitHub.
-  relay = spawn(new URL('../../zig-out/bin/quikk-node-test', import.meta.url).pathname, [join(dir, 'relay'), '0'], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, QUIKK_UPDATE_KEY: ours.hex } })
+  relay = spawn(fileURLToPath(new URL('../../zig-out/bin/quikk-node-test', import.meta.url)), [join(dir, 'relay'), '0'], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, QUIKK_UPDATE_KEY: ours.hex } })
   const port = await new Promise<number>((done) => {
     let text = ''
     relay!.stdout!.setEncoding('utf8').on('data', (d: string) => {

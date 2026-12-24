@@ -4,10 +4,11 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { Window, until } from './drive.ts'
 
-const binary = process.env.QUIKK_APP ?? new URL('../../zig-out/QuikkTest.app/Contents/MacOS/Quikk', import.meta.url).pathname
+const binary = process.env.QUIKK_APP ?? fileURLToPath(new URL('../../zig-out/QuikkTest.app/Contents/MacOS/Quikk', import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), 'quikk-channels-'))
 const shots = process.argv[2]
 if (shots) mkdirSync(shots, { recursive: true })
@@ -22,7 +23,7 @@ const say = async (w: Window, text: string) => { await w.type(text); await w.key
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const lines = async (w: Window) => (await w.screen()).text.split('\n')
 
-const relay = spawn(new URL('../../zig-out/bin/quikk-node-test', import.meta.url).pathname, [join(dir, 'relay'), '0'], { stdio: ['pipe', 'pipe', 'ignore'] })
+const relay = spawn(fileURLToPath(new URL('../../zig-out/bin/quikk-node-test', import.meta.url)), [join(dir, 'relay'), '0'], { stdio: ['pipe', 'pipe', 'ignore'] })
 const port = await new Promise<number>((done) => {
   let text = ''
   relay.stdout.setEncoding('utf8').on('data', (d: string) => {
