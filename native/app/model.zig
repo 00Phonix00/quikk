@@ -3,7 +3,7 @@
 //! the same thing. All of it comes from other computers, so nothing is trusted.
 const std = @import("std");
 const core = @import("core");
-const chain = core.chain;
+const names = core.names;
 const pictures = @import("pictures.zig");
 const Node = core.node.Node;
 const gpa = std.heap.c_allocator;
@@ -76,7 +76,7 @@ pub fn readBody(a: std.mem.Allocator, json: []const u8) ?Body {
             b.kind = std.meta.stringToEnum(@FieldType(Body, "kind"), r.kind) orelse return null;
             break :blk isKey(b.id) and isKey(b.category) and isText(b.name, 1, 100, false);
         },
-        .profile => chain.validName(b.name) and isText(b.bio, 0, 480, false),
+        .profile => names.valid(b.name) and isText(b.bio, 0, 480, false),
         .msg => isText(b.text, 1, max_text, true) and (b.channel.len == 0 or isKey(b.channel)),
         .edit => r.target != null and isText(b.text, 1, max_text, true),
         .react => r.target != null and isText(b.emoji, 1, 32, false),
@@ -287,30 +287,59 @@ pub const Space = struct {
     }
 };
 
-const Tm = extern struct { sec: c_int, min: c_int, hour: c_int, mday: c_int, mon: c_int, year: c_int, wday: c_int, yday: c_int, isdst: c_int, gmtoff: c_long, zone: ?[*:0]const u8 };
-extern "c" fn localtime_r(t: *const c_long, out: *Tm) ?*Tm;
 /// Differs for every local day.
-pub fn dayOf(ms: i64) i32 {
-    var tm: Tm = undefined;
-    const t: c_long = @intCast(@divFloor(ms, 1000));
-    _ = localtime_r(&t, &tm) orelse return 0;
-    return tm.year * 400 + tm.yday;
-}
+pub const dayOf = core.sys.localDay;
 
 pub const Presence = enum { online, idle, busy, offline };
 pub const Person = struct {
     id: Hash,
     name: []const u8 = "New person",
-    tag: [4]u8 = undefined,
+    number: names.Number = @splat('0'),
+    /// How much of the number tells them apart from everybody else here. Zero until it is known.
+    digits: u8 = 0,
     bio: []const u8 = "",
     picture: ?*const pictures.Picture = null,
     presence: Presence = .offline,
-    /// How many people a certified name hides among; zero when it is not certified.
-    crowd: u8 = 0,
     voice: ?core.node.Room = null,
     /// Whether they show their screen.
     sharing: bool = false,
 };
+
+fn fresh(id: Hash) Person {
+    const n = names.number(id) orelse return .{ .id = id };
+    return .{ .id = id, .number = n, .digits = 4 };
+}
+
+/// Shows more of the number where two people would otherwise look the same.
+fn tellApart(a: std.mem.Allocator, people: anytype) void {
+    for ([_]u8{ 4, 8 }) |digits| {
+        var taken: std.StringHashMapUnmanaged(*Person) = .empty;
+        for (people) |p| {
+            if (p.digits != digits) continue;
+            const key = std.fmt.allocPrint(a, "{s}#{s}", .{ p.name, p.number[0..digits] }) catch return;
+            for (key) |*ch| ch.* = std.ascii.toLower(ch.*);
+            const got = taken.getOrPut(a, key) catch return;
+            if (got.found_existing) {
+                got.value_ptr.*.digits = digits + 4;
+                p.digits = digits + 4;
+            } else got.value_ptr.* = p;
+        }
+    }
+}
+
+test "people who look the same show more digits" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var all = [_]Person{
+        .{ .id = @splat(1), .name = "Ana", .number = "042711112222".*, .digits = 4 },
+        .{ .id = @splat(2), .name = "ana", .number = "042711113333".*, .digits = 4 },
+        .{ .id = @splat(3), .name = "Ana", .number = "042799993333".*, .digits = 4 },
+        .{ .id = @splat(4), .name = "Ben", .number = "042711112222".*, .digits = 4 },
+        .{ .id = @splat(5), .name = "Ana" },
+    };
+    tellApart(arena.allocator(), &[_]*Person{ &all[0], &all[1], &all[2], &all[3], &all[4] });
+    for (all, [_]u8{ 12, 12, 8, 4, 0 }) |p, want| try std.testing.expectEqual(want, p.digits);
+}
 
 pub const Model = struct {
     node: *Node,
@@ -319,10 +348,6 @@ pub const Model = struct {
     spaces: std.ArrayList(*Space) = .empty,
     people: std.AutoHashMapUnmanaged(Hash, Person) = .empty,
     arena: std.heap.ArenaAllocator = .init(gpa),
-    claim: []const u8 = "none",
-    claimed: []const u8 = "",
-    height: u32 = 0,
-    enrolled: usize = 0,
     links: usize = 0,
     relays: usize = 0,
     port: u16 = 0,
@@ -359,7 +384,7 @@ pub const Model = struct {
         return null;
     }
     pub fn person(m: *const Model, id: Hash) Person {
-        return m.people.get(id) orelse .{ .id = id, .tag = chain.tagOf(id) };
+        return m.people.get(id) orelse fresh(id);
     }
 
     /// Takes in whatever changed in the node.
@@ -411,7 +436,7 @@ pub const Model = struct {
         const get = struct {
             fn get(model: *Model, al: std.mem.Allocator, id: Hash) *Person {
                 const got = model.people.getOrPut(al, id) catch unreachable;
-                if (!got.found_existing) got.value_ptr.* = .{ .id = id, .tag = chain.tagOf(id) };
+                if (!got.found_existing) got.value_ptr.* = fresh(id);
                 return got.value_ptr;
             }
         }.get;
@@ -445,16 +470,10 @@ pub const Model = struct {
         m.offer = n.relay.offer;
         m.reach = n.relay.reach;
         m.guests = core.relay.guests(n);
-        // A certified name wins over whatever a profile says.
-        var it = m.people.iterator();
-        while (it.next()) |e| if (!n.isRevoked(e.key_ptr.*)) if (n.chain.state.certs.get(e.key_ptr.*)) |c| {
-            e.value_ptr.name = a.dupe(u8, c.handle[0 .. c.handle.len - 5]) catch "";
-            e.value_ptr.crowd = c.crowd;
-        };
-        m.claim = n.claimState();
-        m.claimed = a.dupe(u8, n.handle) catch "";
-        m.height = n.chain.height();
-        m.enrolled = n.chain.state.enrolled.count();
+        var everybody: std.ArrayList(*Person) = .empty;
+        var it = m.people.valueIterator();
+        while (it.next()) |p| everybody.append(a, p) catch return;
+        tellApart(a, everybody.items);
         m.links = n.linkCount(false);
         m.relays = n.linkCount(true);
         m.port = n.port;

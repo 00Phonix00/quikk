@@ -90,7 +90,7 @@ fn prepare(fd: Socket) void {
 pub fn hail(fd: Socket, purpose: Purpose, tag: [32]u8) !void {
     prepare(fd);
     var out: [33]u8 = undefined;
-    out[0] = @intFromEnum(purpose);
+    out[0] = @backingInt(purpose);
     out[1..].* = tag;
     try sendAll(fd, &out);
 }
@@ -99,7 +99,7 @@ pub fn hear(fd: Socket) !struct { purpose: Purpose, tag: [32]u8 } {
     prepare(fd);
     var in: [33]u8 = undefined;
     try readAll(fd, &in);
-    return .{ .purpose = @enumFromInt(in[0]), .tag = in[1..].* };
+    return .{ .purpose = @fromBackingInt(@intCast(in[0])), .tag = in[1..].* };
 }
 
 /// Prepares a connection that carries somebody else's link, which has its own pings.

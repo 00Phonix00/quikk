@@ -1,7 +1,7 @@
 # Quikk
 
 Chat with servers, channels and direct messages, and no company in the middle. Messages go
-between the people in the conversation, encrypted. A small public chain certifies names.
+between the people in the conversation, encrypted.
 
 ## Run it
 
@@ -15,9 +15,10 @@ zig build run
 
 ## Names
 
-A name looks like `Ana#0427`. The number comes from your key, so two people can both be Ana.
-Certifying writes the name to the chain. The certificate shows that it belongs to somebody who
-is enrolled, but not to whom.
+A name looks like `Ana#0427`. The number comes from your key, so nobody hands it out and two people
+can both be Ana. It really has twelve digits, such as `0427-8153-2960`, and the app shows more of them
+when two people you know would look the same. Working out a number is slow on purpose, so that nobody
+can cheaply search for a key with somebody else's.
 
 ## Connecting
 
@@ -59,7 +60,7 @@ take up to 4 GB of disk space, or what `--storage` says.
 
 | Folder | What it holds |
 | --- | --- |
-| `native/core` | Keys, encryption, the chain, connections and relays |
+| `native/core` | Keys, names, encryption, connections and relays |
 | `native/husk` | The window, drawing, text and input, with no web view |
 | `native/app` | The desktop interface |
 | `native/test` | Tests that run several real nodes or windows |
@@ -80,13 +81,14 @@ To test the desktop interface with two copies of the app, which stay invisible, 
 
 ## Limits
 
-- Experimental. Nobody else has reviewed the encryption or the chain.
-- While few people use it, somebody with a lot of computing power could rewrite the chain. They
-  still could not take over a key.
+- Experimental. Nobody else has reviewed the encryption.
+- Two people with the same name and number are very unlikely, not impossible. Friends are always told
+  apart by their keys.
 - While you know only one relay, it sees both your address and the codes friends use to find you.
   Relays that work together, or somebody who watches a lot of the network, could also connect the two.
 - Relays see when data flows and roughly how much, though not what it is.
 - A relay gives up on a message after 30 days, or sooner when its storage is full.
-- Linux has no window yet, only the relay.
+- The windows on Linux and Windows are new, and nobody has used them yet.
 - A server invite cannot be taken back.
-- The key file is not encrypted. Only your macOS account can read it.
+- The key file and your messages are not encrypted on your own disk. Other accounts on the computer
+  cannot read them, but programs you run can.

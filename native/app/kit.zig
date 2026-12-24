@@ -32,17 +32,39 @@ pub const Colors = struct {
     shadow: Color,
 };
 pub const dark: Colors = .{
-    .rail = hex(0x08080a), .side = hex(0x0d0d10), .main = hex(0x121215), .raised = hex(0x1b1b20),
-    .line = hex(0x27272d), .text = hex(0xececef), .muted = hex(0x92929d), .accent = hex(0xe0186c),
-    .accent_text = hex(0xff4d8d), .danger = hex(0xff7b80), .online = hex(0x2fd180), .idle = hex(0xf0b429),
-    .busy = hex(0xd6555a), .offline = hex(0x5d5d67), .scrim = .{ .r = 0, .g = 0, .b = 0, .a = 168 },
+    .rail = hex(0x08080a),
+    .side = hex(0x0d0d10),
+    .main = hex(0x121215),
+    .raised = hex(0x1b1b20),
+    .line = hex(0x27272d),
+    .text = hex(0xececef),
+    .muted = hex(0x92929d),
+    .accent = hex(0xe0186c),
+    .accent_text = hex(0xff4d8d),
+    .danger = hex(0xff7b80),
+    .online = hex(0x2fd180),
+    .idle = hex(0xf0b429),
+    .busy = hex(0xd6555a),
+    .offline = hex(0x5d5d67),
+    .scrim = .{ .r = 0, .g = 0, .b = 0, .a = 168 },
     .shadow = .{ .r = 0, .g = 0, .b = 0, .a = 153 },
 };
 pub const light: Colors = .{
-    .rail = hex(0xe4e4e8), .side = hex(0xf0f0f3), .main = hex(0xfbfbfc), .raised = hex(0xffffff),
-    .line = hex(0xd9d9df), .text = hex(0x17171a), .muted = hex(0x5f5f69), .accent = hex(0xd11463),
-    .accent_text = hex(0xb80f57), .danger = hex(0xb4262c), .online = hex(0x2b8a5b), .idle = hex(0xa87614),
-    .busy = hex(0xc23a40), .offline = hex(0x8b8b95), .scrim = .{ .r = 0, .g = 0, .b = 0, .a = 102 },
+    .rail = hex(0xe4e4e8),
+    .side = hex(0xf0f0f3),
+    .main = hex(0xfbfbfc),
+    .raised = hex(0xffffff),
+    .line = hex(0xd9d9df),
+    .text = hex(0x17171a),
+    .muted = hex(0x5f5f69),
+    .accent = hex(0xd11463),
+    .accent_text = hex(0xb80f57),
+    .danger = hex(0xb4262c),
+    .online = hex(0x2b8a5b),
+    .idle = hex(0xa87614),
+    .busy = hex(0xc23a40),
+    .offline = hex(0x8b8b95),
+    .scrim = .{ .r = 0, .g = 0, .b = 0, .a = 102 },
     .shadow = .{ .r = 0, .g = 0, .b = 0, .a = 41 },
 };
 pub var c: Colors = dark;
@@ -159,7 +181,7 @@ fn faceFor(who: [32]u8) struct { Tone, Eyes, Mouth } {
     h = (h ^ (h >> 16)) *% 2246822507;
     h = (h ^ (h >> 13)) *% 3266489909;
     h ^= h >> 16;
-    return .{ @enumFromInt(h % 3), @enumFromInt((h >> 8) % 4), @enumFromInt((h >> 16) % 4) };
+    return .{ @fromBackingInt(@intCast(h % 3)), @fromBackingInt(@intCast((h >> 8) % 4)), @fromBackingInt(@intCast((h >> 16) % 4)) };
 }
 
 pub const AvatarOptions = struct {

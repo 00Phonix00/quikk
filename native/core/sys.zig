@@ -31,6 +31,9 @@ const win = struct {
     extern "kernel32" fn DeleteFileW(path: [*:0]const u16) callconv(.winapi) c_int;
     extern "kernel32" fn GetStdHandle(which: u32) callconv(.winapi) Handle;
     extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buf: [*]u16, len: u32) callconv(.winapi) u32;
+    const Time = extern struct { year: u16, month: u16, weekday: u16, day: u16, hour: u16, minute: u16, second: u16, ms: u16 };
+    extern "kernel32" fn FileTimeToSystemTime(t: *const u64, out: *Time) callconv(.winapi) c_int;
+    extern "kernel32" fn SystemTimeToTzSpecificLocalTime(zone: ?*anyopaque, t: *const Time, out: *Time) callconv(.winapi) c_int;
     extern "kernel32" fn GetFileSizeEx(h: Handle, out: *i64) callconv(.winapi) c_int;
     extern "kernel32" fn CreateFileMappingW(h: Handle, security: ?*anyopaque, protect: u32, high: u32, low: u32, name: ?*anyopaque) callconv(.winapi) ?Handle;
     extern "kernel32" fn MapViewOfFile(h: Handle, access: u32, high: u32, low: u32, len: usize) callconv(.winapi) ?[*]const u8;
@@ -281,6 +284,23 @@ pub fn readFile(path: []const u8) !?[]u8 {
         try out.appendSlice(gpa, buf[0..n]);
     }
     return try out.toOwnedSlice(gpa);
+}
+
+const Tm = extern struct { sec: c_int, min: c_int, hour: c_int, mday: c_int, mon: c_int, year: c_int, wday: c_int, yday: c_int, isdst: c_int, gmtoff: c_long, zone: ?[*:0]const u8 };
+extern "c" fn localtime_r(t: *const c.time_t, out: *Tm) ?*Tm;
+/// Differs for every day, as the clock on the wall sees it.
+pub fn localDay(ms: i64) i32 {
+    if (windows) {
+        const t: u64 = @intCast(@max(0, ms + 11_644_473_600_000) * 10_000);
+        var utc: win.Time = undefined;
+        var here: win.Time = undefined;
+        if (win.FileTimeToSystemTime(&t, &utc) == 0 or win.SystemTimeToTzSpecificLocalTime(null, &utc, &here) == 0) return 0;
+        return (@as(i32, here.year) * 12 + here.month) * 32 + here.day;
+    }
+    var tm: Tm = undefined;
+    const t: c.time_t = @intCast(@divFloor(ms, 1000));
+    _ = localtime_r(&t, &tm) orelse return 0;
+    return tm.year * 400 + tm.yday;
 }
 
 /// A file as memory, read as it is needed. It stays for good.

@@ -26,7 +26,7 @@ pub fn play(kind: Kind) void {
         .normal => 0.75,
         .loud => 1,
     };
-    husk.play(@tagName(kind), files[@intFromEnum(kind)], v);
+    husk.play(@tagName(kind), files[@backingInt(kind)], v);
 }
 
 // ---------------------------------------------------------------- voice

@@ -48,7 +48,7 @@ pub fn stop() void {
 }
 
 fn over(why: husk.capture.End) void {
-    ended.store(@as(u8, @intFromEnum(why)) + 1, .release);
+    ended.store(@as(u8, @backingInt(why)) + 1, .release);
     husk.redraw();
 }
 
@@ -62,7 +62,7 @@ pub fn settle() void {
     const e = ended.swap(0, .acq_rel);
     if (e > 0) {
         stop();
-        switch (@as(husk.capture.End, @enumFromInt(e - 1))) {
+        switch (@as(husk.capture.End, @fromBackingInt(@intCast(e - 1)))) {
             .stopped, .changed_mind => {},
             .failed => app.notice = "Quikk could not show your screen. Check that it may record the screen in your system's privacy settings.",
             .not_here => app.notice = husk.capture.missing,

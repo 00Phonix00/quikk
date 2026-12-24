@@ -20,10 +20,9 @@ const trimmed = dialogs.trimmed;
 const print = dialogs.print;
 const plural = dialogs.plural;
 
-pub const Section = enum { profile, certified, appearance, sounds, privacy, relays };
+pub const Section = enum { profile, appearance, sounds, privacy, relays };
 const sections = [_]struct { Section, []const u8, []const u8 }{
     .{ .profile, "Profile", icons.user_round },
-    .{ .certified, "Certified name", icons.shield_check },
     .{ .appearance, "Appearance", icons.palette },
     .{ .sounds, "Sounds", icons.volume_2 },
     .{ .privacy, "Privacy", icons.eye_off },
@@ -42,7 +41,7 @@ var content: f32 = 0;
 pub fn open(s: Section) void {
     app.settings = s;
     app.popover = null;
-    set(&name, if (lockedName()) app.me().name else app.my_name);
+    set(&name, app.my_name);
     set(&bio, app.my_bio);
     set(&address, app.node.address);
     relay.clearRetainingCapacity();
@@ -58,12 +57,6 @@ fn turn(s: Section) void {
     problem = "";
     saved_at = -9999;
     fresh = true;
-}
-
-/// A name that is on the chain, or on its way there, can no longer change.
-fn lockedName() bool {
-    const s = app.model.claim;
-    return std.mem.eql(u8, s, "certified") or std.mem.eql(u8, s, "pending");
 }
 
 pub fn list(u: *Ui, r: Rect) void {
@@ -99,7 +92,6 @@ pub fn page(u: *Ui, r: Rect) void {
     var p: Page = .{ .x = r.x + 48, .y = top + 28, .w = @min(520, r.w - 96), .top = top, .rect = view };
     switch (now) {
         .profile => profile(u, &p),
-        .certified => certified(u, &p),
         .appearance => appearance(u, &p),
         .sounds => sounds(u, &p),
         .privacy => privacy(u, &p),
@@ -137,7 +129,6 @@ fn entry(u: *Ui, p: *Page, label: []const u8, buf: *Buffer, hint: []const u8, ac
 
 fn profile(u: *Ui, p: *Page) void {
     const me = app.me();
-    const locked = lockedName();
     var submit = false;
     heading(u, p, "Picture");
     kit.avatar(u, me, p.x, p.y, 72, .{ .me = true });
@@ -151,22 +142,19 @@ fn profile(u: *Ui, p: *Page) void {
     p.y += 20;
     heading(u, p, "Username");
     const box: Rect = .{ .x = p.x, .y = p.y, .w = p.w, .h = kit.input_height };
-    if (locked) {
-        u.c.border(box, @splat(9), 1, kit.c.line);
-        _ = u.label(kit.body, me.name, box.x + 13, box.y, box.h, 300, kit.c.muted);
-    } else submit = kit.input(u, id(.{"set-name"}), "Username", box, &name, .{ .max = 20 }).submit;
-    const tag = print("#{s}", .{&me.tag});
+    submit = kit.input(u, id(.{"set-name"}), "Username", box, &name, .{ .max = 20 }).submit;
+    const tag = app.tagOf(me);
     const tw = u.t.width(kit.body, tag);
-    _ = u.label(kit.body, tag, box.right() - 13 - tw, box.y, box.h, 80, kit.c.muted);
+    _ = u.label(kit.body, tag, box.right() - 13 - tw, box.y, box.h, 130, kit.c.muted);
     p.y += kit.input_height + 8;
-    const valid = core.chain.validName(name.items);
-    if (locked) say(u, p, "A certified name can't change.", kit.c.muted) else if (valid) say(u, p, "The number comes from your key, so it is always yours.", kit.c.muted) else say(u, p, "Use 2 to 20 letters, numbers or underscores.", if (name.items.len > 1) kit.c.danger else kit.c.muted);
+    const valid = core.names.valid(name.items);
+    if (valid) say(u, p, print("The number comes from your key, so it is always yours. In full it is {s}, which people only see when two names look the same.", .{app.fullHandleOf(me)[me.name.len..]}), kit.c.muted) else say(u, p, "Use 2 to 20 letters, numbers or underscores.", if (name.items.len > 1) kit.c.danger else kit.c.muted);
     p.y += 20;
 
     heading(u, p, "About you");
     submit = kit.input(u, id(.{"set-bio"}), "About you", .{ .x = p.x, .y = p.y, .w = p.w, .h = kit.input_height }, &bio, .{ .max = 240 }).submit or submit;
     p.y += kit.input_height + 16;
-    const changed = !std.mem.eql(u8, trimmed(&bio), app.my_bio) or (!locked and !std.mem.eql(u8, name.items, app.my_name));
+    const changed = !std.mem.eql(u8, trimmed(&bio), app.my_bio) or !std.mem.eql(u8, name.items, app.my_name);
     const beside = p.x + kit.buttonWidth(u, "Save profile") + 14;
     const at = p.y;
     if ((button(u, p, "Save profile", .{ .kind = .primary, .enabled = valid and changed }) or submit) and valid and changed) {
@@ -185,33 +173,6 @@ fn profile(u: *Ui, p: *Page) void {
         if (hit) _ = app.run("status", .{ .value = @tagName(@as(models.Presence, s[1])) });
     }
     p.y += kit.line_height;
-}
-
-fn certified(u: *Ui, p: *Page) void {
-    const m = &app.model;
-    const me = app.me();
-    const is = struct {
-        fn is(s: []const u8) bool {
-            return std.mem.eql(u8, app.model.claim, s);
-        }
-    }.is;
-    if (is("certified")) {
-        heading(u, p, print("{s} is certified as yours.", .{app.handleOf(me)}));
-        return say(u, p, if (me.crowd <= 1) "The chain shows it belongs to one of 1 enrolled person, so it is not hidden yet." else print("The chain shows it belongs to one of {d} enrolled people, not which one.", .{me.crowd}), kit.c.muted);
-    }
-    if (is("revoked")) return say(u, p, "Your certificate was revoked. This key can't certify another name.", kit.c.muted);
-    if (is("pending")) return say(u, p, print("Certifying {s}. This takes a few seconds.", .{m.claimed}), kit.c.muted);
-    if (is("taken")) {
-        say(u, p, print("{s} went to somebody else first. Choose another name in Profile.", .{m.claimed}), kit.c.danger);
-        p.y += 12;
-    }
-    say(u, p, "Proves to everybody that this name is yours. It can't be changed afterwards.", kit.c.text);
-    p.y += 12;
-    say(u, p, print("{d} {s} enrolled. The more there are, the better you are hidden.", .{ m.enrolled, plural(m.enrolled, "person is", "people are") }), kit.c.muted);
-    p.y += 20;
-    const named = app.my_name.len > 0;
-    if (button(u, p, if (named) print("Certify {s}#{s}", .{ app.my_name, &me.tag }) else "Certify name", .{ .kind = .primary, .enabled = named, .name = "Certify name" }))
-        _ = app.run("claim", .{ .name = app.my_name });
 }
 
 fn appearance(u: *Ui, p: *Page) void {
@@ -276,7 +237,7 @@ fn privacy(u: *Ui, p: *Page) void {
 
 fn relays(u: *Ui, p: *Page) void {
     const m = &app.model;
-    say(u, p, print("Connected to {d} {s} and {d} {s}. Chain has {d} {s}.", .{ m.links, plural(m.links, "person", "people"), m.relays, plural(m.relays, "relay", "relays"), m.height, plural(m.height, "block", "blocks") }), kit.c.text);
+    say(u, p, print("Connected to {d} {s} and {d} {s}.", .{ m.links, plural(m.links, "person", "people"), m.relays, plural(m.relays, "relay", "relays") }), kit.c.text);
     p.y += 28;
 
     if (entry(u, p, "Add a relay (optional)", &relay, "relay.example.org:47110", "Add relay", trimmed(&relay).len > 0)) {

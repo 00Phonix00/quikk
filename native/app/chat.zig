@@ -373,7 +373,7 @@ fn toolbar(u: *Ui, m: *Message, right: f32, y: f32) void {
     const looks = [_]struct { []const u8, []const u8 }{ .{ "React", icons.smile_plus }, .{ "Reply", icons.reply }, .{ if (m.pinned) "Unpin" else "Pin", icons.pin }, .{ "Copy text", icons.copy }, .{ "Edit", icons.pencil }, .{ "Delete", icons.trash_2 } };
     var at = box.x + 3;
     for (looks, 0..) |l, i| {
-        const tool: Tool = @enumFromInt(i);
+        const tool: Tool = @fromBackingInt(@intCast(i));
         if ((!mine and tool == .edit) or (!deletes and tool == .delete)) continue;
         const r: Rect = .{ .x = at, .y = y + 3, .w = 30, .h = 28 };
         at += 32;
@@ -505,7 +505,7 @@ fn suggest(u: *Ui, r: Rect, buf: *kit.Buffer, e: *husk.ui.Edit) bool {
         if (b.hover or i == suggest_choice) u.c.round(row, 8, kit.activeColor());
         kit.avatar(u, p, row.x + 8, row.y + 6, 24, .{});
         const w = u.label(text(15, 600), p.name, row.x + 42, row.y, 36, row.w - 110, kit.c.text);
-        _ = u.label(kit.body, std.fmt.allocPrint(app.arena(), "#{s}", .{&p.tag}) catch "", row.x + 42 + w, row.y, 36, 80, kit.c.muted);
+        _ = u.label(kit.body, app.tagOf(p), row.x + 42 + w, row.y, 36, 130, kit.c.muted);
         if (b.clicked) pick = p;
     }
     if (pick) |p| u.insert(std.fmt.allocPrint(app.arena(), "@{s} ", .{app.handleOf(p)}) catch "", .{ .start = at - 1, .end = e.caret }, false);

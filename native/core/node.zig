@@ -1,11 +1,9 @@
-//! One person's node: their keys, their copy of the chain, their conversations, and the
-//! links to everybody they talk to. The app and the command line both drive it with `call`.
+//! One person's node: their keys, their conversations, and the links to everybody they talk to. The app and the command line both drive it with `call`.
 const std = @import("std");
 const sys = @import("sys.zig");
 const net = @import("net.zig");
 const noise = @import("noise.zig");
-const ring = @import("ring.zig");
-const chain = @import("chain.zig");
+const names = @import("names.zig");
 const relay = @import("relay.zig");
 const mail = @import("mail.zig");
 const rules = @import("rules.zig");
@@ -18,13 +16,12 @@ const Hash = [32]u8;
 const Allocator = std.mem.Allocator;
 
 pub const default_port = 47110;
-const protocol = 3;
+const protocol = 4;
 const max_body = 16 << 10;
 /// Links to people. Relaying for others comes on top.
 const max_links = 128;
 /// People being called at the same moment.
 const max_calls = 16;
-const max_waiting = 512;
 const max_people = 5000;
 const max_future_ms = 10 * 60 * 1000;
 const code_prefix = "quikk:";
@@ -97,30 +94,6 @@ pub const Event = struct {
             .body = j.body,
             .sig = try sys.unhex(64, j.sig),
         };
-    }
-};
-
-const BlockJson = struct {
-    height: u32,
-    prev: []const u8,
-    time: i64,
-    nonce: u64,
-    txs: []const []const u8,
-
-    fn from(b: chain.Block, a: Allocator) !BlockJson {
-        const txs = try a.alloc([]const u8, b.txs.len);
-        for (txs, b.txs) |*to, t| {
-            const out = try a.alloc(u8, t.len * 2);
-            for (t, 0..) |byte, i| out[i * 2 ..][0..2].* = sys.hex([1]u8{byte});
-            to.* = out;
-        }
-        return .{ .height = b.height, .prev = try a.dupe(u8, &sys.hex(b.prev)), .time = b.time, .nonce = b.nonce, .txs = txs };
-    }
-
-    fn block(j: BlockJson, a: Allocator) !chain.Block {
-        const txs = try a.alloc([]const u8, j.txs.len);
-        for (txs, j.txs) |*to, t| to.* = try unhexAlloc(a, t);
-        return .{ .height = j.height, .prev = try sys.unhex(32, j.prev), .time = j.time, .nonce = j.nonce, .txs = txs };
     }
 };
 
@@ -301,8 +274,6 @@ pub const Peer = struct {
     relay: bool = false,
     tried_back: i64 = 0,
     try_back: bool = false,
-    /// A better chain being downloaded, checked block by block.
-    candidate: ?chain.Chain = null,
 
     pub fn id(p: *const Peer) Hash {
         return p.link.session.peer;
@@ -317,18 +288,13 @@ pub const Wire = struct {
     t: []const u8,
     v: u32 = 0,
     port: u16 = 0,
-    height: u32 = 0,
-    tip: []const u8 = "",
     status: []const u8 = "",
     token: []const u8 = "",
     tags: []const []const u8 = &.{},
     space: []const u8 = "",
     ids: []const []const u8 = &.{},
     events: []const Event.Json = &.{},
-    from: u32 = 0,
     more: bool = false,
-    blocks: []const BlockJson = &.{},
-    tx: []const u8 = "",
     people: []const PersonAddress = &.{},
     relays: []const []const u8 = &.{},
     nodes: []const []const u8 = &.{},
@@ -362,7 +328,6 @@ const Saved = struct {
     spaces: []const struct { key: []const u8, name: []const u8, given: []const u8 = "" } = &.{},
     people: []const struct { id: []const u8, contact: bool, addresses: []const []const u8, relays: []const []const u8 = &.{}, token: []const u8 = "", door: []const u8 = "" } = &.{},
     nodes: []const []const u8 = &.{},
-    handle: []const u8 = "",
     address: []const u8 = "",
     status: []const u8 = "online",
     prefs: []const u8 = "",
@@ -407,7 +372,6 @@ pub const Node = struct {
     watched: ?Hash = null,
     seed: Hash,
     me: noise.Identity,
-    ring_key: ring.Key,
     port: u16 = 0,
     listener: net.Socket = net.none,
     guests: usize = 0,
@@ -419,10 +383,8 @@ pub const Node = struct {
     mail_limit: u64 = 128 << 20,
     serials: u64 = 0,
 
-    chain: chain.Chain = .{},
-    waiting: std.ArrayList([]u8) = .empty,
-    /// Bumped whenever mining should start over.
-    round: std.atomic.Value(u32) = .init(0),
+    /// Keys whose owners gave them up, with the proof.
+    retired: std.AutoArrayHashMapUnmanaged(Hash, [64]u8) = .empty,
 
     spaces: std.ArrayList(Space) = .empty,
     people: std.AutoArrayHashMapUnmanaged(Hash, Person) = .empty,
@@ -430,7 +392,6 @@ pub const Node = struct {
     seen: std.AutoHashMapUnmanaged(Hash, void) = .empty,
     peers: std.ArrayList(*Peer) = .empty,
 
-    handle: []const u8 = "",
     address: []const u8 = "",
     status: []const u8 = "online",
     prefs: []const u8 = "",
@@ -461,7 +422,6 @@ pub const Node = struct {
             .seeFn = o.see,
             .seed = seed,
             .me = try .fromSeed(seed),
-            .ring_key = try .fromSeed(noise.derive(seed, "quikk/seed/ring/v1")),
         };
         n.guests = o.guests;
         n.direct = o.direct;
@@ -478,7 +438,6 @@ pub const Node = struct {
             (try std.Thread.spawn(.{}, acceptLoop, .{n})).detach();
         }
         (try std.Thread.spawn(.{}, tickLoop, .{n})).detach();
-        (try std.Thread.spawn(.{}, mineLoop, .{n})).detach();
         return n;
     }
 
@@ -508,7 +467,6 @@ pub const Node = struct {
                 if (x.contact) try n.befriend(try sys.unhex(32, x.id));
             }
             for (s.nodes, 0..) |x, i| (relay.add(n, x) catch continue).good = @intCast(s.nodes.len - i);
-            n.handle = try gpa.dupe(u8, s.handle);
             n.address = try gpa.dupe(u8, s.address);
             n.status = try gpa.dupe(u8, s.status);
             n.prefs = try gpa.dupe(u8, s.prefs);
@@ -533,18 +491,15 @@ pub const Node = struct {
         }
         for (n.spaces.items) |*s| try rules.work(n, s);
         n.loaded = true;
-        if (try sys.readFile(try n.path(a, "chain.jsonl"))) |text| {
+        if (try sys.readFile(try n.path(a, "retired.txt"))) |text| {
             defer gpa.free(text);
             var lines = std.mem.tokenizeScalar(u8, text, '\n');
             while (lines.next()) |line| {
-                const j = std.json.parseFromSliceLeaky(BlockJson, a, line, .{}) catch break;
-                const b = j.block(a) catch break;
-                n.chain.push(b) catch {
-                    const good = try chain.Chain.build(n.chain.blocks.items);
-                    n.chain.deinit();
-                    n.chain = good;
-                    break;
-                };
+                if (line.len != 193) continue;
+                const id = sys.unhex(32, line[0..64]) catch continue;
+                const proof = sys.unhex(64, line[65..]) catch continue;
+                names.checkRetired(id, proof) catch continue;
+                try n.retired.put(gpa, id, proof);
             }
         }
     }
@@ -578,26 +533,8 @@ pub const Node = struct {
             for (x.data, 0..) |b, i| data[i * 2 ..][0..2].* = sys.hex([1]u8{b});
             try letters.append(a, .{ .to = try a.dupe(u8, &sys.hex(x.to)), .tag = try a.dupe(u8, &sys.hex(x.tag)), .id = try a.dupe(u8, &sys.hex(x.id)), .data = data, .at = x.at });
         }
-        const s: Saved = .{ .spaces = spaces.items, .people = people.items, .nodes = try relay.goodNodes(n, a, 50), .handle = n.handle, .address = n.address, .status = n.status, .prefs = n.prefs, .direct = n.direct, .relay = n.relay.offer, .homes = n.relay.homes.items, .letters = letters.items };
+        const s: Saved = .{ .spaces = spaces.items, .people = people.items, .nodes = try relay.goodNodes(n, a, 50), .address = n.address, .status = n.status, .prefs = n.prefs, .direct = n.direct, .relay = n.relay.offer, .homes = n.relay.homes.items, .letters = letters.items };
         try sys.writeFile(try n.path(a, "state.json"), try toJson(a, s));
-    }
-
-    fn saveChain(n: *Node, only_last: bool) void {
-        n.trySaveChain(only_last) catch |e| std.log.err("could not save the chain: {t}", .{e});
-    }
-
-    fn trySaveChain(n: *Node, only_last: bool) !void {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        const all = n.chain.blocks.items;
-        var out: std.ArrayList(u8) = .empty;
-        for (if (only_last) all[all.len - 1 ..] else all) |b| {
-            try out.appendSlice(a, try toJson(a, try BlockJson.from(b, a)));
-            try out.append(a, '\n');
-        }
-        const file = try n.path(a, "chain.jsonl");
-        if (only_last) try sys.appendFile(file, out.items) else try sys.writeFile(file, out.items);
     }
 
     // ------------------------------------------------------------ people and spaces
@@ -680,8 +617,8 @@ pub const Node = struct {
         return noise.derive(n.seed, "quikk/seed/invite/v1")[0..16].*;
     }
 
-    pub fn isRevoked(n: *Node, id: Hash) bool {
-        return n.chain.state.revoked.contains(id);
+    pub fn isRetired(n: *Node, id: Hash) bool {
+        return n.retired.contains(id);
     }
 
     // ------------------------------------------------------------ telling the interface
@@ -705,22 +642,12 @@ pub const Node = struct {
         n.emit(.{ .type = "state", .state = s });
     }
 
-    pub fn claimState(n: *Node) []const u8 {
-        if (n.isRevoked(n.me.id())) return "revoked";
-        if (n.chain.state.certs.contains(n.me.id())) return "certified";
-        if (n.handle.len == 0) return "none";
-        if (n.chain.state.handles.contains(n.handle)) return "taken";
-        return "pending";
-    }
-
     fn stateJson(n: *Node, a: Allocator) !std.json.Value {
         // Built as text once and parsed back, so it can be nested in replies.
-        const CertJson = struct { id: []const u8, handle: []const u8, height: u32, crowd: u8, revoked: bool };
         const SpaceJson = struct { id: []const u8, name: []const u8, peer: ?[]const u8, owner: ?[]const u8, outside: bool, gone: []const []const u8 };
         const OnlineJson = struct { id: []const u8, status: []const u8, direct: bool, voice: ?struct { space: []const u8, channel: []const u8 } };
-        var certs: std.ArrayList(CertJson) = .empty;
-        for (n.chain.state.certs.keys(), n.chain.state.certs.values()) |id, x|
-            try certs.append(a, .{ .id = try a.dupe(u8, &sys.hex(id)), .handle = x.handle, .height = x.height, .crowd = x.crowd, .revoked = n.isRevoked(id) });
+        const retired = try a.alloc([]const u8, n.retired.count());
+        for (retired, n.retired.keys()) |*to, id| to.* = try a.dupe(u8, &sys.hex(id));
         var spaces: std.ArrayList(SpaceJson) = .empty;
         for (n.spaces.items) |s| {
             const gone = try a.alloc([]const u8, s.rules.gone.count());
@@ -732,11 +659,10 @@ pub const Node = struct {
             try online.append(a, .{ .voice = if (p.voice) |v| .{ .space = try a.dupe(u8, &sys.hex(v.space)), .channel = try a.dupe(u8, v.channel()) } else null, .id = try a.dupe(u8, &sys.hex(p.id())), .status = p.status, .direct = p.ip.len > 0 });
         const text = try toJson(a, .{
             .me = &sys.hex(n.me.id()),
-            .claim = .{ .handle = n.handle, .state = n.claimState() },
-            .certs = certs.items,
+            .number = &try names.numberNow(n.me.id()),
+            .retired = retired,
             .spaces = spaces.items,
             .online = online.items,
-            .chain = .{ .height = n.chain.height(), .tip = &sys.hex(n.chain.tip()), .enrolled = n.chain.state.enrolled.count(), .waiting = n.waiting.items.len },
             .port = n.port,
             .address = n.address,
             .links = n.linkCount(false),
@@ -803,7 +729,7 @@ pub const Node = struct {
     pub fn receiveMail(n: *Node, e: Event, relays: []const u8) !void {
         const s = n.findSpace(e.space) orelse return error.UnknownSpace;
         if (s.peer) |other| if (!eql(&e.author, &other) and !eql(&e.author, &n.me.id())) return error.NotAMember;
-        if (e.body.len > max_body or n.isRevoked(e.author) or e.at < 0 or e.at > sys.now() + max_future_ms) return error.Refused;
+        if (e.body.len > max_body or n.isRetired(e.author) or e.at < 0 or e.at > sys.now() + max_future_ms) return error.Refused;
         if (!rules.accepts(s, e.author, e.at)) return error.Refused;
         try n.heardFrom(e.author, relays);
         if (n.seen.contains(e.id)) return;
@@ -814,7 +740,7 @@ pub const Node = struct {
 
     /// Somebody who has our code, or is in a server with us, wants to talk.
     pub fn receiveLetter(n: *Node, from: Hash, relays: []const u8) !void {
-        if (n.isRevoked(from)) return error.Refused;
+        if (n.isRetired(from)) return error.Refused;
         try n.heardFrom(from, relays);
         if ((try n.person(from)).contact) return;
         try n.befriend(from);
@@ -848,7 +774,7 @@ pub const Node = struct {
         if (!from.shares(e.space)) return error.NotAMember;
         if (s.peer) |other| if (!eql(&e.author, &other) and !eql(&e.author, &n.me.id())) return error.NotAMember;
         if (e.body.len > max_body) return error.TooLong;
-        if (n.isRevoked(e.author)) return false;
+        if (n.isRetired(e.author)) return false;
         if (e.at > sys.now() + max_future_ms or e.at < 0) return false;
         if (!rules.accepts(s, e.author, e.at)) return false;
         try e.check();
@@ -979,6 +905,7 @@ pub const Node = struct {
             known.wait_ms = 5000;
             n.save();
             for (p.shared.items[before..]) |space| n.introduce(p, space) catch {};
+            for (n.retired.keys(), n.retired.values()) |who, proof| n.tellRetired(p, who, proof);
             if (n.voice != null) n.sendVoice(p);
             if (before == 0) return n.matchSpaces(p);
         }
@@ -1049,153 +976,34 @@ pub const Node = struct {
         if (batch.items.len > 0) send(p, .{ .t = "events", .events = batch.items });
     }
 
-    // ------------------------------------------------------------ chain upkeep
+    // ------------------------------------------------------------ keys that were given up
 
-    fn chainChanged(n: *Node, only_last: bool) void {
-        _ = n.round.fetchAdd(1, .monotonic);
-        n.saveChain(only_last);
-        // Forget waiting records that are done or can never succeed.
-        var i: usize = 0;
-        while (i < n.waiting.items.len) {
-            const tx = chain.decode(n.waiting.items[i]) catch unreachable;
-            const dead = if (n.chain.state.allows(tx, n.chain.height() + 1)) false else |e| switch (e) {
-                error.UnknownRingMember, error.NotCertified => false,
-                else => true,
-            };
-            if (dead) gpa.free(n.waiting.orderedRemove(i)) else i += 1;
-        }
-        // A block with our own record in it, fresh from us, would show who we are.
-        const last = n.chain.blocks.items;
-        const ours = only_last and last.len > 0 and for (last[last.len - 1].txs) |t| {
-            if (n.isMine(t)) break true;
+    /// Passes a proof on to somebody who may know that person too, and to nobody else.
+    fn tellRetired(n: *Node, p: *Peer, id: Hash, proof: [64]u8) void {
+        if (!p.ready or p.network or p.shared.items.len == 0) return;
+        const known = eql(&id, &n.me.id()) or for (p.shared.items) |space| {
+            if (n.isMember(space, id)) break true;
         } else false;
-        for (n.peers.items) |p| if (p.ready and (!ours or n.mayKnowUs(p)))
-            send(p, .{ .t = "tip", .height = n.chain.height(), .tip = &sys.hex(n.chain.tip()) });
-        n.emitState();
+        if (known) send(p, .{ .t = "retired", .item = &sys.hex(id), .data = &sys.hex(proof) });
     }
 
-    /// Whether a record is about ourselves.
-    fn isMine(n: *Node, tx: []const u8) bool {
-        return tx.len > 33 and (eql(tx[1..33], &n.ring_key.public) or eql(tx[1..33], &n.me.id()));
-    }
-
-    /// Our own records only go where our address and our name are not both known.
-    fn mayKnowUs(n: *Node, p: *const Peer) bool {
-        return n.direct or !p.network or p.hidden or p.told != 0;
-    }
-
-    pub fn sendWaiting(n: *Node, p: *Peer, which: enum { all, mine }) void {
-        for (n.waiting.items) |t| {
-            const ours = n.isMine(t);
-            if ((which == .mine and !ours) or (ours and !n.mayKnowUs(p))) continue;
-            sendTx(p, t);
-        }
-    }
-
-    fn sendTx(p: *Peer, bytes: []const u8) void {
-        const text = gpa.alloc(u8, bytes.len * 2) catch return;
-        defer gpa.free(text);
-        for (bytes, 0..) |b, i| text[i * 2 ..][0..2].* = sys.hex([1]u8{b});
-        send(p, .{ .t = "tx", .tx = text });
-    }
-
-    /// Takes ownership of `bytes`. Returns whether it was new.
-    fn addWaiting(n: *Node, bytes: []u8) !bool {
-        errdefer gpa.free(bytes);
-        for (n.waiting.items) |w| if (eql(w, bytes)) {
-            gpa.free(bytes);
-            return false;
-        };
-        const tx = try chain.checkTx(bytes);
-        n.chain.state.allows(tx, n.chain.height() + 1) catch |e| switch (e) {
-            error.UnknownRingMember, error.NotCertified => {},
-            else => {
-                gpa.free(bytes);
-                return false;
-            },
-        };
-        if (n.waiting.items.len >= max_waiting) return error.Busy;
-        try n.waiting.append(gpa, bytes);
-        _ = n.round.fetchAdd(1, .monotonic);
-        const ours = n.isMine(bytes);
-        for (n.peers.items) |p| if (p.ready and (!ours or n.mayKnowUs(p))) sendTx(p, bytes);
-        return true;
-    }
-
-    fn compareTip(n: *Node, p: *Peer, height: u32, tip: Hash) void {
-        if (eql(&tip, &n.chain.tip()) or !n.chain.loses(height, tip) or p.candidate != null) return;
-        send(p, .{ .t = "get", .from = if (height > n.chain.height()) n.chain.height() + 1 else 1 });
-    }
-
-    fn sendBlocks(n: *Node, p: *Peer, from: u32) !void {
+    /// Only for people we know, or strangers could fill our disk with made-up ones.
+    fn learnRetired(n: *Node, id: Hash, proof: [64]u8) !void {
+        if (n.isRetired(id)) return;
+        const known = eql(&id, &n.me.id()) or n.people.contains(id) or for (n.spaces.items) |s| {
+            if (n.isMember(s.id, id)) break true;
+        } else false;
+        if (!known) return;
+        try names.checkRetired(id, proof);
+        // Before it takes effect, while they still count as a member.
+        for (n.peers.items) |p| n.tellRetired(p, id, proof);
+        try n.retired.put(gpa, id, proof);
+        n.relay.stale = true;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        if (from == 0 or from > n.chain.height()) return;
-        const rest = n.chain.blocks.items[from - 1 ..];
-        const part = rest[0..@min(rest.len, 100)];
-        const out = try a.alloc(BlockJson, part.len);
-        for (out, part) |*to, b| to.* = try .from(b, a);
-        send(p, .{ .t = "blocks", .from = from, .blocks = out, .more = part.len < rest.len });
-    }
-
-    fn receiveBlocks(n: *Node, p: *Peer, w: Wire, a: Allocator) !void {
-        if (w.blocks.len == 0) return;
-        if (w.from != 1 and p.candidate == null) {
-            // They continue our chain, or we ask again from the start.
-            n.lock.lock();
-            defer n.lock.unlock();
-            const first = try w.blocks[0].block(a);
-            if (first.height != n.chain.height() + 1 or !eql(&first.prev, &n.chain.tip()))
-                return send(p, .{ .t = "get", .from = 1 });
-            for (w.blocks) |j| {
-                const b = try j.block(a);
-                n.chain.push(b) catch |e| {
-                    const good = try chain.Chain.build(n.chain.blocks.items);
-                    n.chain.deinit();
-                    n.chain = good;
-                    return e;
-                };
-            }
-            n.chainChanged(false);
-            if (w.more) send(p, .{ .t = "get", .from = n.chain.height() + 1 });
-            return;
-        }
-        // Checking a long chain takes a while, so it happens outside the lock.
-        if (w.from == 1) {
-            if (p.candidate) |*old| old.deinit();
-            p.candidate = .{};
-        }
-        const c = &p.candidate.?;
-        for (w.blocks) |j| try c.push(try j.block(a));
-        if (w.more) return send(p, .{ .t = "get", .from = c.height() + 1 });
-
-        n.lock.lock();
-        defer n.lock.unlock();
-        var other = p.candidate.?;
-        p.candidate = null;
-        defer other.deinit();
-        if (!n.chain.loses(other.height(), other.tip())) return;
-        std.mem.swap(chain.Chain, &n.chain, &other);
-        // Records that only our old chain had go back in line.
-        for (other.blocks.items) |b| for (b.txs) |t| {
-            _ = n.addWaiting(try gpa.dupe(u8, t)) catch {};
-        };
-        n.chainChanged(false);
-    }
-
-    /// Moves our own enrolment and certificate forward.
-    fn tendIdentity(n: *Node) !void {
-        if (n.only_relay) return;
-        if (n.isRevoked(n.me.id())) return;
-        if (!n.chain.state.enrolled.contains(n.ring_key.public)) {
-            for (n.waiting.items) |w| if (w[0] == 1 and eql(w[1..33], &n.ring_key.public)) return;
-            _ = try n.addWaiting(try chain.makeEnrol(n.ring_key));
-            return;
-        }
-        if (!eql(n.claimState(), "pending")) return;
-        for (n.waiting.items) |w| if (w[0] == 2 and eql(w[1..33], &n.me.id())) return;
-        _ = try n.addWaiting(try n.chain.state.makeCertify(n.ring_key, n.me.sign, n.handle));
+        try sys.appendFile(try n.path(a, "retired.txt"), try std.fmt.allocPrint(a, "{s} {s}\n", .{ &sys.hex(id), &sys.hex(proof) }));
+        n.emitState();
     }
 
     // ------------------------------------------------------------ threads
@@ -1281,7 +1089,7 @@ pub const Node = struct {
         const now = sys.now();
         for (n.people.keys(), n.people.values()) |id, *p| {
             if (n.calls >= max_calls) return;
-            if (p.dialing or p.next_try > now or n.connected(id) or n.isRevoked(id)) continue;
+            if (p.dialing or p.next_try > now or n.connected(id) or n.isRetired(id)) continue;
             const open: []const []const u8 = if (n.direct) p.addresses.items else &.{};
             if (open.len == 0 and p.relays.items.len == 0 and n.linkCount(true) == 0) continue;
             const shown = relay.callTag(n, id) catch continue;
@@ -1310,44 +1118,9 @@ pub const Node = struct {
                 defer n.lock.unlock();
                 relay.tick(n);
                 n.dialAll() catch {};
-                n.tendIdentity() catch {};
                 if (tick % 20 == 19) n.broadcast(.{ .t = "ping" });
             }
             sys.sleepMs(1000);
-        }
-    }
-
-    const Stop = struct {
-        n: *Node,
-        round: u32,
-        pub fn should(s: Stop) bool {
-            return s.n.round.load(.monotonic) != s.round;
-        }
-    };
-
-    fn mineLoop(n: *Node) void {
-        while (true) {
-            n.lock.lock();
-            const round = n.round.load(.monotonic);
-            const draft = n.chain.draft(n.waiting.items) catch null;
-            n.lock.unlock();
-            var b = draft orelse {
-                sys.sleepMs(250);
-                continue;
-            };
-            defer b.deinit();
-            if (!(b.mine(Stop{ .n = n, .round = round }) catch false)) continue;
-            n.lock.lock();
-            defer n.lock.unlock();
-            if (!eql(&b.prev, &n.chain.tip())) continue;
-            n.chain.push(b) catch {
-                const good = chain.Chain.build(n.chain.blocks.items) catch continue;
-                n.chain.deinit();
-                n.chain = good;
-                continue;
-            };
-            n.chainChanged(true);
-            n.tendIdentity() catch {};
         }
     }
 
@@ -1422,7 +1195,6 @@ pub const Node = struct {
             p.tags.deinit(gpa);
             p.picture.deinit(gpa);
             p.shared.deinit(gpa);
-            if (p.candidate) |*c| c.deinit();
             if (p.ready) gpa.free(p.status);
             gpa.destroy(p);
         }
@@ -1445,7 +1217,7 @@ pub const Node = struct {
         defer n.lock.unlock();
         const me = if (p.network) n.relay.me.id() else n.me.id();
         const id = p.id();
-        if (eql(&me, &id) or n.isRevoked(id)) return false;
+        if (eql(&me, &id) or n.isRetired(id)) return false;
         if (p.network and !p.link.outgoing and n.linkCount(true) >= n.guests + 16) return false;
         for (n.peers.items) |old| if (eql(&old.id(), &id)) {
             if (p.network) {
@@ -1478,8 +1250,6 @@ pub const Node = struct {
             .relay = p.network and !p.hidden and relay.offers(n),
             .hidden = !p.network and !n.direct,
             .addresses = if (!p.network and n.direct) n.addressList(arena.allocator()) else &.{},
-            .height = n.chain.height(),
-            .tip = &sys.hex(n.chain.tip()),
             .status = if (p.network) "online" else n.status,
             .relays = if (p.network) &.{} else relay.mine(n, arena.allocator()) catch &.{},
             .token = if (known != null and known.?.token != null) &sys.hex(known.?.token.?) else "",
@@ -1514,7 +1284,6 @@ pub const Node = struct {
         if (text.len > 0 and text[0] == screen.mark) return screen.take(n, p, text);
         const w = try std.json.parseFromSliceLeaky(Wire, a, text, .{ .ignore_unknown_fields = true });
         if (!p.ready and !eql(w.t, "hello")) return error.ExpectedHello;
-        if (eql(w.t, "blocks")) return n.receiveBlocks(p, w, a);
 
         n.lock.lock();
         defer n.lock.unlock();
@@ -1538,8 +1307,6 @@ pub const Node = struct {
                     n.sendTags(p);
                 }
             }
-            n.sendWaiting(p, .all);
-            n.compareTip(p, w.height, try sys.unhex(32, w.tip));
             if (p.network) relay.ready(n, p) else {
                 try n.matchSpaces(p);
                 for (w.addresses) |x| _ = try net.splitAddress(x);
@@ -1548,15 +1315,11 @@ pub const Node = struct {
             n.emitState();
             return;
         }
-        // The chain is everybody's business. The rest is either between people or between nodes.
-        if (eql(w.t, "tip")) {
-            n.compareTip(p, w.height, try sys.unhex(32, w.tip));
-        } else if (eql(w.t, "get")) {
-            try n.sendBlocks(p, w.from);
-        } else if (eql(w.t, "tx")) {
-            _ = n.addWaiting(try unhexAlloc(gpa, w.tx)) catch |e| if (e != error.Busy) return e;
-        } else if (p.network) {
+        // The rest is either between people or between nodes.
+        if (p.network) {
             _ = try relay.handle(n, p, w);
+        } else if (eql(w.t, "retired")) {
+            try n.learnRetired(try sys.unhex(32, w.item), try sys.unhex(64, w.data));
         } else if (eql(w.t, "relays")) {
             try setRelays(&p.relays, w.relays);
             if (n.people.getPtr(p.id())) |known| {
@@ -1751,26 +1514,8 @@ pub const Node = struct {
             n.emitState();
             return "{}";
         }
-        if (eql(cmd, "claim")) {
-            if (!chain.validName(x.name)) return error.BadHandle;
-            if (n.chain.state.certs.contains(n.me.id())) return error.AlreadyCertified;
-            const handle = try std.fmt.allocPrint(a, "{s}#{s}", .{ x.name, chain.tagOf(n.me.id()) });
-            if (n.chain.state.handles.contains(handle)) return error.HandleTaken;
-            // Drop an earlier wish that is still waiting.
-            var i: usize = 0;
-            while (i < n.waiting.items.len) {
-                const w = n.waiting.items[i];
-                if (w[0] == 2 and eql(w[1..33], &n.me.id())) gpa.free(n.waiting.orderedRemove(i)) else i += 1;
-            }
-            n.handle = try gpa.dupe(u8, handle);
-            n.save();
-            try n.tendIdentity();
-            n.emitState();
-            return "{}";
-        }
-        if (eql(cmd, "revoke")) {
-            if (!n.chain.state.certs.contains(n.me.id())) return error.NotCertified;
-            _ = try n.addWaiting(try chain.makeRevoke(n.me.sign));
+        if (eql(cmd, "retire")) {
+            try n.learnRetired(n.me.id(), try names.retire(n.me.sign));
             return "{}";
         }
         if (eql(cmd, "status")) {

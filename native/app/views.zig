@@ -239,7 +239,7 @@ fn userPanel(u: *Ui, r: Rect) void {
     const b = u.button(k, "Your profile", face);
     kit.avatar(u, me, face.x, face.y, 34, .{ .me = true, .under = kit.c.rail, .hover = b.hover, .key = k });
     _ = u.label(text(14, 700), me.name, face.x + 44, y + 8, 17.5, 86, kit.c.text);
-    _ = u.label(text(13, 400), std.fmt.allocPrint(app.arena(), "#{s}", .{&me.tag}) catch "", face.x + 44, y + 25.5, 16.25, 86, kit.c.muted);
+    _ = u.label(text(13, 400), app.tagOf(me), face.x + 44, y + 25.5, 16.25, 86, kit.c.muted);
     if (b.clicked) app.popover = .{ .kind = .{ .profile = me.id }, .anchor = face };
     var x = r.right() - 98;
     if (kit.iconButton(u, id(.{"mute"}), if (app.muted) "Unmute" else "Mute", if (app.muted) icons.mic_off else icons.mic, .{ .x = x, .y = y + 8, .w = 30, .h = 34 }, .{ .off = app.muted })) app.toggleMute();
@@ -330,7 +330,7 @@ fn friends(u: *Ui, r: Rect) void {
         const lone = p.bio.len == 0;
         const ty = y + @as(f32, if (lone) 21 else 10.75);
         const nw = u.label(kit.strong, p.name, left + 66, ty, 20.25, w - 170, kit.c.text);
-        _ = u.label(kit.body, std.fmt.allocPrint(app.arena(), "#{s}", .{&p.tag}) catch "", left + 66 + nw, ty, 20.25, 80, kit.c.muted);
+        _ = u.label(kit.body, app.tagOf(p), left + 66 + nw, ty, 20.25, 130, kit.c.muted);
         if (!lone) _ = u.label(kit.body, p.bio, left + 66, y + 31, 20.25, w - 120, kit.c.muted);
         kit.icon(u, icons.message_circle, left + w - 30, y + 21, 20, kit.c.muted);
         if (u.asked(b.hover)) menu.open(u, .{ .person = p.id });

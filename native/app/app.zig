@@ -112,11 +112,13 @@ const Prefs = struct {
 pub fn start(n: *core.node.Node) void {
     node = n;
     model = .{ .node = n, .me = n.me.id() };
+    core.names.ready = news;
+    _ = core.names.numberNow(model.me) catch {};
     if (std.json.parseFromSlice(Prefs, gpa, n.prefs, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })) |parsed| {
         const p = parsed.value; // kept for good
         light = std.mem.eql(u8, p.theme, "light");
         sounds.volume = std.meta.stringToEnum(sounds.Volume, p.sounds) orelse .normal;
-        if (core.chain.validName(p.name)) my_name = p.name;
+        if (core.names.valid(p.name)) my_name = p.name;
         my_bio = p.bio;
         my_picture = p.picture;
         last_read = p.lastRead.map;
@@ -229,7 +231,6 @@ pub fn explain(e: anyerror) []const u8 {
         error.ThatIsYou => "That is your own code. Send it to somebody else.",
         error.BadHandle => "Use 2 to 20 letters, numbers or underscores.",
         error.HandleTaken => "Somebody already has that name and number.",
-        error.AlreadyCertified => "You already have a certified name.",
         error.BadAddress => "Write it like example.org:47110.",
         error.Removed => "You are no longer in this server.",
         error.NotTheOwner => "Only the owner can do that.",
@@ -330,25 +331,45 @@ pub fn draft(p: Place) *Buffer {
 pub fn me() models.Person {
     return model.person(model.me);
 }
+/// Our name with every digit, which is what a mention of us starts.
 pub fn myHandle() []const u8 {
-    return handleOf(me());
+    return fullHandleOf(me());
+}
+/// "#0427", or more where that is not enough to tell people apart.
+pub fn tagOf(p: models.Person) []const u8 {
+    var buf: [14]u8 = undefined;
+    return if (p.digits == 0) "" else std.fmt.allocPrint(arena(), "#{s}", .{core.names.write(&buf, p.number, p.digits)}) catch "";
 }
 pub fn handleOf(p: models.Person) []const u8 {
-    return std.fmt.allocPrint(arena(), "{s}#{s}", .{ p.name, &p.tag }) catch "";
+    return std.fmt.allocPrint(arena(), "{s}{s}", .{ p.name, tagOf(p) }) catch "";
+}
+pub fn fullHandleOf(p: models.Person) []const u8 {
+    var all = p;
+    if (all.digits > 0) all.digits = 12;
+    return handleOf(all);
 }
 /// Finds who "Name#0000" means. The number belongs to the key, so it still finds somebody
-/// who has changed their name, unless two people share it.
+/// who has changed their name, unless several people fit.
 pub fn byHandle(handle: []const u8) ?models.Person {
-    const tag = handle[handle.len - 4 ..];
-    var found: ?models.Person = null;
-    var many = false;
+    const cut = std.mem.indexOfScalar(u8, handle, '#') orelse return null;
+    var named: ?models.Person = null;
+    var other: ?models.Person = null;
+    var names: usize = 0;
+    var others: usize = 0;
     var it = model.people.valueIterator();
-    while (it.next()) |p| if (std.mem.eql(u8, &p.tag, tag)) {
-        if (std.ascii.eqlIgnoreCase(p.name, handle[0 .. handle.len - 5])) return p.*;
-        many = found != null;
-        found = p.*;
-    };
-    return if (many) null else found;
+    while (it.next()) |p| {
+        var buf: [14]u8 = undefined;
+        if (p.digits == 0 or !std.mem.startsWith(u8, core.names.write(&buf, p.number, 12), handle[cut + 1 ..])) continue;
+        if (std.ascii.eqlIgnoreCase(p.name, handle[0..cut])) {
+            named = p.*;
+            names += 1;
+        } else {
+            other = p.*;
+            others += 1;
+        }
+    }
+    if (names > 0) return if (names == 1) named else null;
+    return if (others == 1) other else null;
 }
 
 /// People we have talked to directly, most recent first.

@@ -1,7 +1,7 @@
-//! Reaching each other with nothing to set up, the way blockchain nodes do.
+//! Reaching each other with nothing to set up, the way nodes of a blockchain do.
 //!
-//! Every node calls out to a few nodes that can be reached, over links that carry the public
-//! chain and are made under a throwaway identity. Nodes that can be reached also pass sealed
+//! Every node calls out to a few nodes that can be reached, over links that are
+//! made under a throwaway identity. Nodes that can be reached also pass sealed
 //! traffic between two people who cannot connect directly. The two find each other with a tag
 //! that changes daily and that only they can work out, and run the usual handshake through
 //! the relay, so the relay learns neither who they are nor what they say.
@@ -245,7 +245,7 @@ fn refresh(n: *Node) void {
     for (if (days[0] == days[1]) days[0..1] else days[0..]) |day| {
         r.open.put(gpa, doorTag(n.token(), day), {}) catch return;
         for (n.people.keys()) |id| {
-            if (n.isRevoked(id) or r.open.count() >= max_tags) continue;
+            if (n.isRetired(id) or r.open.count() >= max_tags) continue;
             r.open.put(gpa, pairTag(n.pairKey(id) catch continue, me, day), {}) catch return;
         }
     }
@@ -295,7 +295,6 @@ fn announce(n: *Node, p: *Peer, open: bool) void {
     if (open) settle(n, p.address);
     tellFriends(n);
     if (!open) return;
-    n.sendWaiting(p, .mine);
     // Somebody we could not reach may be here.
     for (n.people.values()) |*x| {
         x.next_try = 0;

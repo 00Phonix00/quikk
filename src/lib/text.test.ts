@@ -85,7 +85,7 @@ describe('faces', () => {
 })
 
 describe('names', () => {
-  it('follow the rules of the chain', () => {
+  it('follow the rules', () => {
     expect(['Ana', 'a_1', 'x'.repeat(20)].every(validName)).toBe(true)
     expect(['a', '', 'x'.repeat(21), 'Ana B', 'Ana#1234', 'Zoë'].some(validName)).toBe(false)
   })

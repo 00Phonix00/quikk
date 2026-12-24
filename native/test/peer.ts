@@ -11,11 +11,10 @@ const root = mkdtempSync(join(tmpdir(), 'quikk-test-'))
 
 export interface State {
   me: string
-  claim: { handle: string; state: string }
-  certs: { id: string; handle: string; crowd: number; revoked: boolean }[]
+  number: string
+  retired: string[]
   spaces: { id: string; name: string; peer: string | null }[]
   online: { id: string; status: string; direct: boolean; voice: { space: string; channel: string } | null }[]
-  chain: { height: number; tip: string; enrolled: number }
   port: number
   links: number
   relays: number
@@ -111,7 +110,6 @@ export async function fails(what: string, error: string, run: () => Promise<unkn
 
 const all: Peer[] = []
 export const peer = (name: string, port?: string, ...more: string[]) => (all.push(new Peer(name, port, more)), all.at(-1)!)
-export const agree = async (...ps: Peer[]) => new Set((await Promise.all(ps.map((p) => p.state()))).map((s) => s.chain.tip)).size === 1
 
 /** Runs a test and cleans up whatever happens. */
 export async function run(test: () => Promise<void>) {

@@ -114,7 +114,6 @@ try {
   await until('code and quotes arrive', () => a.sees('const x = 1'))
 
   await a.click('Profile of Ben')
-  check('the profile says the name is not certified', await a.sees('Name not certified'))
   await picture(a, '6-profile')
   await a.key('cancelOperation:')
 
@@ -156,13 +155,10 @@ try {
   await until('a new channel reaches Ben', () => b.has('late-snacks'))
   await a.click('general')
 
-  await a.click('Settings'); await a.click('Certified name'); await a.click('Certify name')
-  await until('the name is certified', () => a.sees(`Ana${tag} is certified as yours`), 60)
-  await picture(a, '8-certified')
+  await a.click('Settings')
+  check('the profile page shows the full number', new RegExp(`${tag}-\\d{4}-\\d{4}`).test((await a.screen()).text))
+  await picture(a, '8-number')
   await a.key('cancelOperation:')
-  await b.click('Ana')
-  await until('Ben sees that it is certified', () => b.sees('Certified name'), 30)
-  await b.key('cancelOperation:')
 
   for (let i = 1; i <= 130; i++) await b.type(`line ${i} of a longer talk, to fill the page`).then(() => b.key('insertNewline:'))
   await until('a long talk arrives', () => a.sees('line 130 of'))

@@ -348,10 +348,10 @@ fn askToRelay(u: *Ui) void {
 fn welcome(u: *Ui) void {
     var p = begin(u, "Welcome to Quikk");
     const f = field(u, &p, "Username", &name, .{ .max = 20, .placeholder = "What should people call you?", .autofocus = true });
-    const tag = print("#{s}", .{&app.me().tag});
+    const tag = app.tagOf(app.me());
     _ = u.label(kit.body, tag, p.x + p.w - 13 - u.t.width(kit.body, tag), p.y - kit.input_height, kit.input_height, 80, kit.c.muted);
     p.y += 8;
-    const valid = core.chain.validName(name.items);
+    const valid = core.names.valid(name.items);
     const odd = name.items.len > 1 and !valid;
     say(u, &p, if (odd) "Use 2 to 20 letters, numbers or underscores." else "The number comes from your key, so it is always yours.", if (odd) kit.c.danger else kit.c.muted);
     p.y += 18;
@@ -485,16 +485,12 @@ fn profile(u: *Ui, r: Rect, who: app.Hash) f32 {
     y += 75;
     const s = kit.display(20, 700);
     const nw = u.label(s, p.name, x, y, 24, w - 60, kit.c.text);
-    _ = u.label(.{ .family = .display, .size = 20 }, print("#{s}", .{&p.tag}), x + nw, y, 24, 70, kit.c.muted);
+    _ = u.label(.{ .family = .display, .size = 20 }, app.tagOf(p), x + nw, y, 24, w - nw, kit.c.muted);
     y += 29;
     if (app.here()) |space| if (space.peer == null and space.owner != null and same(space.owner.?, who)) {
         _ = u.label(kit.body, "Owner", x, y, kit.line_height, w, kit.c.muted);
         y += 26.75;
     };
-    const sure = p.crowd > 0;
-    kit.icon(u, if (sure) icons.shield_check else icons.shield_question_mark, x, y + 3, 16, if (sure) kit.c.accent_text else kit.c.muted);
-    _ = u.label(kit.body, if (sure) "Certified name" else "Name not certified", x + 22, y, kit.line_height, w, if (sure) kit.c.text else kit.c.muted);
-    y += 26.75;
     if (p.bio.len > 0) y += u.paragraph(kit.body, p.bio, x, y, kit.line_height, w, kit.c.muted) + 5;
     y += 10;
     const label = if (mine) "Edit profile" else "Message";

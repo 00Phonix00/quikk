@@ -15,14 +15,20 @@ fn isWord(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
 }
 
-/// The length of a `Name#0000` at the start of `s`, or zero.
+/// The length of a `Name#0000` at the start of `s`, or zero. Up to twelve digits can follow.
 fn handleLen(s: []const u8) usize {
     var n: usize = 0;
     while (n < s.len and isWord(s[n])) n += 1;
     if (n < 2 or n > 20 or s.len < n + 5 or s[n] != '#') return 0;
     for (s[n + 1 .. n + 5]) |c| if (!std.ascii.isDigit(c)) return 0;
-    if (s.len > n + 5 and isWord(s[n + 5])) return 0;
-    return n + 5;
+    n += 5;
+    if (s.len > n and isWord(s[n])) return 0;
+    for (0..2) |_| {
+        if (s.len < n + 5 or s[n] != '-' or (s.len > n + 5 and isWord(s[n + 5]))) break;
+        for (s[n + 1 .. n + 5]) |c| if (!std.ascii.isDigit(c)) return n;
+        n += 5;
+    }
+    return n;
 }
 
 fn inlineRuns(a: Allocator, s: []const u8, base: Run, out: *std.ArrayList(Run)) Allocator.Error!void {
@@ -137,13 +143,13 @@ fn lines(a: Allocator, s: []const u8, out: *std.ArrayList(Block)) Allocator.Erro
     }
 }
 
-/// Whether the text mentions `handle`.
+/// Whether the text mentions somebody, whose `handle` has every digit. Fewer will do.
 pub fn mentions(text: []const u8, handle: []const u8) bool {
     var at: usize = 0;
     while (std.mem.indexOfScalarPos(u8, text, at, '@')) |i| {
         at = i + 1;
         const n = handleLen(text[at..]);
-        if (n > 0 and std.mem.eql(u8, text[at..][0..n], handle) and (i == 0 or (!isWord(text[i - 1]) and text[i - 1] != '@'))) return true;
+        if (n > 0 and std.mem.startsWith(u8, handle, text[at..][0..n]) and (i == 0 or (!isWord(text[i - 1]) and text[i - 1] != '@'))) return true;
     }
     return false;
 }
@@ -173,4 +179,7 @@ test "styles, links, mentions and leftovers" {
     for ([_][]const u8{ "", "**", "***", "****", "`", "```", "@", "http://", "~~~~", "*\n*", "> " }) |odd| _ = try parse(a, odd);
     try std.testing.expect(mentions("yo @Ana#0427!", "Ana#0427"));
     try std.testing.expect(!mentions("yo @Ana#04271", "Ana#0427"));
+    const full = "Ana#0427-8153-2960";
+    for ([_][]const u8{ "@Ana#0427", "@Ana#0427-8153,", "@Ana#0427-8153-2960", "@Ana#0427-ish" }) |t| try std.testing.expect(mentions(t, full));
+    for ([_][]const u8{ "@Ana#0427-8154", "@Ana#0427-8153-2961", "@Ben#0427" }) |t| try std.testing.expect(!mentions(t, full));
 }

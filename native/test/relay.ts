@@ -2,7 +2,7 @@
 // the relays between them learn nothing. Usage: node native/test/relay.ts <path to quikk-node>
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { agree, peer, run, until, type Peer } from './peer.ts'
+import { peer, run, until, type Peer } from './peer.ts'
 
 await run(async () => {
   const relay = peer('relay')
@@ -22,7 +22,6 @@ await run(async () => {
   await c.call('accept', { code })
   await until('and a third', () => c.heard('said before anybody came'))
   await until('people who never swapped codes find each other', async () => (await sees(b, idc!)) && (await sees(c, idb!)))
-  await until('everybody shares one chain, the relay included', async () => (await agree(relay, a, b, c)) && (await a.state()).chain.enrolled >= 4)
 
   await b.call('message', { id: idc })
   const direct = (await b.state()).spaces.find((s) => s.peer === idc)!.id

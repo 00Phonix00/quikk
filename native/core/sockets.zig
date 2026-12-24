@@ -178,7 +178,7 @@ pub fn lookUp(host: [:0]const u8, out: [][4]u8) ![][4]u8 {
         };
     } else {
         var found: ?*c.addrinfo = null;
-        if (@intFromEnum(c.getaddrinfo(host, null, &hints, &found)) != 0) return error.UnknownHost;
+        if (@backingInt(c.getaddrinfo(host, null, &hints, &found)) != 0) return error.UnknownHost;
         defer c.freeaddrinfo(found.?);
         var at = found;
         while (at) |i| : (at = i.next) if (n < out.len and i.addr != null) {
