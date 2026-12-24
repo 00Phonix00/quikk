@@ -1,6 +1,6 @@
 .{
     .name = .quikk,
-    .version = "0.3.1",
+    .version = "0.3.2",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0x451e94df443fbb2a,
     .paths = .{ "build.zig", "build.zig.zon", "native" },

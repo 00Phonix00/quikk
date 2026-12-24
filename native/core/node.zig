@@ -293,7 +293,7 @@ pub const Peer = struct {
     /// They can't be heard, or hear nobody.
     muted: bool = false,
     deafened: bool = false,
-    /// They know that empty sound is silence. Versions before 0.3.1 do not.
+    /// They know that empty sound is silence. Versions before 0.3.2 do not.
     steady: bool = false,
     /// Where they are writing something, and since when.
     typing: ?Typing = null,
