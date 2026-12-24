@@ -162,7 +162,11 @@ pub const Store = struct {
             defer gpa.free(data);
             _ = try next.put(tag, x.id, data, x.at);
         };
-        try sys.rename(temporary, s.path);
+        // Windows does not replace a file that is open.
+        sys.closeFile(s.fd);
+        const renamed = sys.rename(temporary, s.path);
+        s.fd = openFile(s.path, false) catch @panic("the file with mail is gone");
+        try renamed;
         next.max = s.max;
         s.close();
         s.* = next;

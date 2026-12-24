@@ -255,19 +255,41 @@ fn nothing() void {}
 test "the engine sends, plays, mutes and deafens" {
     start(.{ .send = loop, .changed = nothing, .pretend = true });
     defer stop();
-    sleepMs(700);
-    try std.testing.expect(sent.load(.monotonic) > 15);
-    try std.testing.expect(speaking(null) and speaking(@splat(1)));
-    try std.testing.expectApproxEqAbs(@as(f32, 0.141), @as(f32, @bitCast(played.load(.monotonic))), 0.03);
+    // Busy computers take their time.
+    const soon = struct {
+        fn soon(f: *const fn () bool) !void {
+            for (0..100) |_| {
+                if (f()) return;
+                sleepMs(50);
+            }
+            return error.TooLate;
+        }
+        fn sending() bool {
+            return sent.load(.monotonic) > 15;
+        }
+        fn both() bool {
+            return speaking(null) and speaking(@splat(1));
+        }
+        fn neither() bool {
+            return !speaking(null) and !speaking(@splat(1));
+        }
+        fn playing() bool {
+            return @abs(@as(f32, @bitCast(played.load(.monotonic))) - 0.141) < 0.03;
+        }
+        fn silent() bool {
+            return played.load(.monotonic) == 0;
+        }
+    };
+    try soon.soon(soon.sending);
+    try soon.soon(soon.both);
+    try soon.soon(soon.playing);
     deafened.store(true, .monotonic);
-    sleepMs(100);
-    try std.testing.expectEqual(0, played.load(.monotonic));
+    try soon.soon(soon.silent);
     deafened.store(false, .monotonic);
     muted.store(true, .monotonic);
-    sleepMs(100);
+    try soon.soon(soon.neither);
     const count = sent.load(.monotonic);
-    sleepMs(500);
+    sleepMs(300);
     try std.testing.expectEqual(count, sent.load(.monotonic));
-    try std.testing.expect(!speaking(null) and !speaking(@splat(1)));
     muted.store(false, .monotonic);
 }

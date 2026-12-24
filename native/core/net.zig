@@ -279,7 +279,11 @@ pub const Link = struct {
 test "addresses" {
     try std.testing.expectEqual(47110, (try splitAddress("example.org:47110")).port);
     // Other ways to write 127.0.0.1.
-    for ([_][]const u8{ "127.1:9", "2130706433:9", "0x7f000001:9" }) |x| try std.testing.expectError(error.PrivateAddress, dial(x));
+    for ([_][]const u8{ "127.1:9", "2130706433:9", "0x7f000001:9" }) |x| {
+        // Windows does not read these as addresses in the first place.
+        const e = if (dial(x)) |_| return error.TestUnexpectedResult else |e| e;
+        try std.testing.expect(e == error.PrivateAddress or (@import("builtin").os.tag == .windows and e == error.UnknownHost));
+    }
     for ([_][]const u8{ "", ":1", "a:", "a:0", "a:99999", "a b:1", "http://a:1" }) |bad|
         try std.testing.expectError(error.BadAddress, splitAddress(bad));
 }
