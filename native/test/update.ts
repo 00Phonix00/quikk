@@ -104,12 +104,12 @@ try {
   await refused('and one that is too long', real, Buffer.concat([good, randomBytes(100)]), 'did not match its signature')
   // The newest news counts, so the next ones have newer versions.
   const broken = zip('broken', script('#!/bin/sh\nexit 1\n'))
-  files.set(`/files/0.2.1/${asset}`, broken)
-  await refused('a program that does not start is refused', list('0.2.1', [{ name: asset, bytes: broken }], ours.pem), good, 'does not start on this computer')
+  files.set(`/files/9.0.1/${asset}`, broken)
+  await refused('a program that does not start is refused', list('9.0.1', [{ name: asset, bytes: broken }], ours.pem), good, 'does not start on this computer')
   const lying = zip('lying', script('#!/bin/sh\necho quikk 9.9.9\n'))
-  files.set(`/files/0.2.2/${asset}`, lying)
-  await refused('and one that is another version', list('0.2.2', [{ name: asset, bytes: lying }], ours.pem), good, 'does not start on this computer')
-  await refused('and one that is for other computers', list('0.2.3', [{ name: 'Quikk-other.zip', bytes: good }], ours.pem), good, 'no new version for this kind of computer')
+  files.set(`/files/9.0.2/${asset}`, lying)
+  await refused('and one that is another version', list('9.0.2', [{ name: asset, bytes: lying }], ours.pem), good, 'does not start on this computer')
+  await refused('and one that is for other computers', list('9.0.3', [{ name: 'Quikk-other.zip', bytes: good }], ours.pem), good, 'no new version for this kind of computer')
 
   // A good one.
   files.set('/release.txt', real); files.set(`/files/9.0.0/${asset}`, good)
