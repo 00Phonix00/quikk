@@ -19,7 +19,7 @@ pub fn guid(comptime text: *const [36]u8) Guid {
     };
 }
 pub fn method(o: Object, comptime at: usize, comptime F: type) F {
-    return @ptrCast(o.*[at]);
+    return @ptrCast(@alignCast(o.*[at]));
 }
 pub fn release(o: Object) void {
     _ = method(o, 2, *const fn (Object) callconv(.winapi) u32)(o);

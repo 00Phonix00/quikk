@@ -35,11 +35,12 @@ jobs:
           .github/run.sh <<< "zig build test"
           .github/run.sh <<< "zig build install node -Dtesting=true"
           .github/run.sh <<< "zig build install node"
-      - name: Build a second version, to update to
+      - name: Build a second version to update to, and one for a processor that is not tested here
         run: |
           case "$RUNNER_OS" in
             macOS) .github/run.sh <<< "zig build install -Dtesting=true -Dversion=9.0.0 -p new" ;;
-            Linux) .github/run.sh <<< "zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -p old
+            Linux) .github/run.sh <<< "zig build install -Dtarget=aarch64-windows-gnu -p arm
+              zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -p old
               zig build install -Dtarget=x86_64-linux-musl -Dtesting=true -Dversion=9.0.0 -p new" ;;
           esac
       - name: Nodes and relays
@@ -65,6 +66,7 @@ jobs:
                 QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/talk.ts
                 QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/files.ts
                 QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/camera.ts
+                QUIKK_APP=$PWD/zig-out/bin/quikk-test node native/test/steady.ts
                 node native/test/update-relay.ts old new" ;;
             Windows)
               .github/run.sh <<< "QUIKK_APP=$(cygpath -m "$PWD")/zig-out/bin/quikk-test.exe node native/test/channels.ts" ;;

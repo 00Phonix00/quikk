@@ -237,7 +237,7 @@ const windows = struct {
     fn listen() !void {
         com.begin();
         const lib = LoadLibraryW(L("mmdevapi.dll")) orelse return error.SoundFailed;
-        const activate: Load = @ptrCast(GetProcAddress(lib, "ActivateAudioInterfaceAsync") orelse return error.TooOld);
+        const activate: Load = @ptrCast(@alignCast(GetProcAddress(lib, "ActivateAudioInterfaceAsync") orelse return error.TooOld));
         // Stays open, in case Windows answers after we gave up.
         if (ready == null) ready = CreateEventW(null, 0, 0, null);
         const which: Which = .{ .process = sys.processId() };

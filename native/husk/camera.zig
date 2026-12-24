@@ -236,7 +236,7 @@ const windows = struct {
 
     fn get(comptime F: type, lib: [*:0]const u16, name: [*:0]const u8) !F {
         const l = LoadLibraryW(lib) orelse return error.NoCamera;
-        return @ptrCast(GetProcAddress(l, name) orelse return error.NoCamera);
+        return @ptrCast(@alignCast(GetProcAddress(l, name) orelse return error.NoCamera));
     }
     fn attributes(n: u32) !Object {
         var out: ?Object = null;
