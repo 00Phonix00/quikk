@@ -122,6 +122,11 @@ pub fn show(a: Allocator, dir: []const u8) ![]const u8 {
     }
     return out.items;
 }
+/// Puts a backup in place of what is in a folder that has its key file.
+pub fn restoreFile(a: Allocator, dir: []const u8, from: []const u8) !void {
+    const key = try readKey(a, dir) orelse return error.Locked;
+    try restore(dir, key, try readBackup(a, from, key));
+}
 /// Whether the key is a file among the others.
 pub fn inFile(dir: []const u8) bool {
     const path = join(gpa, dir, key_file) catch return false;

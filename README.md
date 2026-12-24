@@ -27,7 +27,9 @@ relay, and through that one to the relays where friends meet you. The first sees
 not who you talk to. The others see codes that change, but not your address. None of them can read
 messages or hear calls.
 
-Relays also hold sealed messages for people who are offline, for up to 30 days.
+Relays also hold sealed messages for people who are offline, for up to 30 days. What opens them
+changes every day, and Quikk forgets it after about a month. So somebody who recorded those messages
+and steals your key later cannot open the old ones.
 
 Fresh installs start with the relays listed in `native/core/seeds.txt` when the app was built, and
 learn about others by themselves. You can also add one in Settings, under Relays. Without any relay, people can still choose "Shown to friends" in
@@ -101,7 +103,13 @@ developer account. Choose "Always Allow".
 - Relays see when data flows and roughly how much, though not what it is.
 - A relay gives up on a message after 30 days, or sooner when its storage is full.
 - The windows on Linux and Windows are new, and nobody has used them yet.
-- A server invite cannot be taken back.
+- A server invite cannot be taken back. Whoever has one can also read what waits at relays for that
+  server, so treat it like a key.
+- Somebody who has your key can connect as you, and friends' apps then send them your conversations.
+- A first message to somebody who is away is protected less well until you have both been online at
+  the same time.
+- After restoring an account, messages that were waiting for you arrive once you and somebody from
+  that conversation are online together.
 - Without a keychain, as on most servers, the key is in a file next to the messages it encrypts.
 - While Quikk runs, programs you run yourself may be able to read its memory, and so the key.
 - Files from versions before the encryption are deleted, but a disk or an old backup of it can still

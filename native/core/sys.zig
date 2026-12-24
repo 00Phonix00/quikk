@@ -90,6 +90,18 @@ pub fn randomBytes(comptime n: usize) [n]u8 {
 
 /// Milliseconds since 1970.
 pub fn now() i64 {
+    return clock() + ahead();
+}
+/// Tests can live in the future.
+fn ahead() i64 {
+    if (!@import("options").testing) return 0;
+    const S = struct {
+        var days: ?i64 = null;
+    };
+    if (S.days == null) S.days = std.fmt.parseInt(i64, env("QUIKK_DAYS_AHEAD") orelse "0", 10) catch 0;
+    return S.days.? * 24 * 60 * 60 * 1000;
+}
+fn clock() i64 {
     if (windows) {
         // Tenths of microseconds since 1601.
         var t: u64 = 0;

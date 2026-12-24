@@ -334,6 +334,7 @@ pub fn explain(e: anyerror) []const u8 {
         error.DamagedBackup => "That backup is damaged, so nothing was restored.",
         error.NoBackup => "That file can't be opened.",
         error.OpenFailed, error.WriteFailed, error.RenameFailed => "The file could not be written. Check that there is space and that you may write there.",
+        error.NobodyToAsk => "Quikk is still missing something from this server. Try again when somebody else from it is online.",
         error.NoRelay => "No relay is connected, so friends could not reach you. Add one in Settings, or connect directly there.",
         else => std.fmt.allocPrint(gpa, "Something went wrong ({t}).", .{e}) catch "Something went wrong.",
     };

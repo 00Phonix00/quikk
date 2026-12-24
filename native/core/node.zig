@@ -9,6 +9,7 @@ const keys = @import("keys.zig");
 const relay = @import("relay.zig");
 const mail = @import("mail.zig");
 const rules = @import("rules.zig");
+const Chain = @import("chain.zig").Chain;
 const screen = @import("screen.zig");
 const Ed25519 = std.crypto.sign.Ed25519;
 const X25519 = std.crypto.dh.X25519;
@@ -18,7 +19,7 @@ const Hash = [32]u8;
 const Allocator = std.mem.Allocator;
 
 pub const default_port = 47110;
-const protocol = 4;
+const protocol = 5;
 const max_body = 16 << 10;
 /// Links to people. Relaying for others comes on top.
 const max_links = 128;
@@ -118,13 +119,20 @@ pub const Invite = struct {
     addresses: []const u8,
     /// Relays that lead to them otherwise.
     relays: []const u8 = "",
+    /// Opens what is left at relays: of the server, or for whoever gave out the code.
+    day: u32,
+    chain: Hash,
+    chain_name: [16]u8,
 
     pub fn encode(i: Invite, a: Allocator) ![]u8 {
         var raw: std.ArrayList(u8) = .empty;
-        try raw.append(a, 1);
+        try raw.append(a, 2);
         try raw.append(a, if (i.space) |s| if (s.access != null) 3 else 1 else 0);
         try raw.appendSlice(a, &i.id);
         try raw.appendSlice(a, &i.token);
+        try raw.appendSlice(a, std.mem.asBytes(&std.mem.nativeToLittle(u32, i.day)));
+        try raw.appendSlice(a, &i.chain);
+        try raw.appendSlice(a, &i.chain_name);
         if (i.space) |s| {
             try raw.appendSlice(a, &s.key);
             try raw.append(a, @intCast(s.name.len));
@@ -146,13 +154,13 @@ pub const Invite = struct {
         const dec = std.base64.url_safe_no_pad.Decoder;
         const raw = try a.alloc(u8, dec.calcSizeForSlice(code[code_prefix.len..]) catch return error.BadCode);
         dec.decode(raw, code[code_prefix.len..]) catch return error.BadCode;
-        if (raw.len < 50 or raw[0] != 1 or raw[1] == 2 or raw[1] > 3) return error.BadCode;
-        var out: Invite = .{ .id = raw[2..34].*, .token = raw[34..50].*, .addresses = raw[50..] };
+        if (raw.len < 102 or raw[0] != 2 or raw[1] == 2 or raw[1] > 3) return error.BadCode;
+        var out: Invite = .{ .id = raw[2..34].*, .token = raw[34..50].*, .day = std.mem.readInt(u32, raw[50..54], .little), .chain = raw[54..86].*, .chain_name = raw[86..102].*, .addresses = raw[102..] };
         if (raw[1] != 0) {
-            if (raw.len < 83 or raw.len < 83 + @as(usize, raw[82])) return error.BadCode;
-            const end = 83 + @as(usize, raw[82]);
-            out.space = .{ .key = raw[50..82].*, .name = raw[83..end] };
-            if (!std.unicode.utf8ValidateSlice(raw[83..end])) return error.BadCode;
+            if (raw.len < 135 or raw.len < 135 + @as(usize, raw[134])) return error.BadCode;
+            const end = 135 + @as(usize, raw[134]);
+            out.space = .{ .key = raw[102..134].*, .name = raw[135..end] };
+            if (!std.unicode.utf8ValidateSlice(raw[135..end])) return error.BadCode;
             out.addresses = raw[end..];
             if (raw[1] == 3) {
                 if (raw.len < end + 32) return error.BadCode;
@@ -183,6 +191,8 @@ pub const Space = struct {
     /// The key in use when we got our invite code, if it was no longer the first.
     given: ?Hash = null,
     rules: rules.Rules = .{},
+    /// What opens and seals its mail. See mail.zig.
+    chains: std.ArrayList(Chain) = .empty,
 };
 
 const Person = struct {
@@ -194,6 +204,8 @@ const Person = struct {
     token: ?[16]u8 = null,
     /// From their invite code: reaches them even though they do not know us yet.
     door: ?[16]u8 = null,
+    /// Also from that code, to write them a first letter.
+    intro: ?Chain = null,
     /// Known only to the two of us. Worked out once, because it takes a moment.
     pair: ?Hash = null,
     next_try: i64 = 0,
@@ -302,6 +314,7 @@ pub const Wire = struct {
     nodes: []const []const u8 = &.{},
     address: []const u8 = "",
     id: u32 = 0,
+    at: i64 = 0,
     tag: []const u8 = "",
     item: []const u8 = "",
     data: []const u8 = "",
@@ -326,9 +339,32 @@ const Args = struct {
     wipe: bool = false,
 };
 
+const ChainJson = struct {
+    name: []const u8,
+    day: u32,
+    key: []const u8,
+    made: i64 = 0,
+    mine: bool = false,
+    posted: bool = false,
+
+    fn from(a: Allocator, c: Chain) !ChainJson {
+        return .{ .name = try a.dupe(u8, &sys.hex(c.name)), .day = c.day, .key = try a.dupe(u8, &sys.hex(c.key)), .made = c.made, .mine = c.mine, .posted = c.posted };
+    }
+    fn all(a: Allocator, list: []const Chain) ![]const ChainJson {
+        const out = try a.alloc(ChainJson, list.len);
+        for (out, list) |*to, c| to.* = try from(a, c);
+        return out;
+    }
+    fn chain(j: ChainJson) !Chain {
+        return .{ .name = try sys.unhex(16, j.name), .day = j.day, .key = try sys.unhex(32, j.key), .made = j.made, .mine = j.mine, .posted = j.posted };
+    }
+};
+
 const Saved = struct {
-    spaces: []const struct { key: []const u8, name: []const u8, given: []const u8 = "" } = &.{},
-    people: []const struct { id: []const u8, contact: bool, addresses: []const []const u8, relays: []const []const u8 = &.{}, token: []const u8 = "", door: []const u8 = "" } = &.{},
+    /// For letters from people with our code.
+    codes: ?ChainJson = null,
+    spaces: []const struct { key: []const u8, name: []const u8, given: []const u8 = "", chains: []const ChainJson = &.{} } = &.{},
+    people: []const struct { id: []const u8, contact: bool, addresses: []const []const u8, relays: []const []const u8 = &.{}, token: []const u8 = "", door: []const u8 = "", intro: ?ChainJson = null, chains: []const ChainJson = &.{} } = &.{},
     nodes: []const []const u8 = &.{},
     address: []const u8 = "",
     status: []const u8 = "online",
@@ -384,6 +420,8 @@ pub const Node = struct {
     calls: usize = 0,
     relay: relay.State = undefined,
     mail: mail.State = .{},
+    /// What strangers with our code write their first letter with.
+    codes: Chain,
     direct: bool = false,
     only_relay: bool = false,
     mail_limit: u64 = 128 << 20,
@@ -423,6 +461,7 @@ pub const Node = struct {
             .seed = seed,
             .disk_key = disk.keyFor(seed),
             .me = try .fromSeed(seed),
+            .codes = .new(sys.now()),
         };
         n.guests = o.guests;
         n.direct = o.direct;
@@ -452,11 +491,13 @@ pub const Node = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        var fresh_codes = true;
         if (try n.takeState(a)) |text| {
             const s = try std.json.parseFromSliceLeaky(Saved, a, text, .{ .ignore_unknown_fields = true });
             for (s.spaces) |x| {
                 const id = try n.addSpace(try sys.unhex(32, x.key), x.name, null);
                 if (x.given.len > 0) n.findSpace(id).?.given = try sys.unhex(32, x.given);
+                for (x.chains) |c| try n.findSpace(id).?.chains.append(gpa, try c.chain());
             }
             for (s.people) |x| {
                 const p = try n.person(try sys.unhex(32, x.id));
@@ -464,9 +505,15 @@ pub const Node = struct {
                 try setRelays(&p.relays, x.relays);
                 if (x.door.len > 0) p.door = try sys.unhex(16, x.door);
                 if (x.token.len > 0) p.token = try sys.unhex(16, x.token);
-                if (x.contact) try n.befriend(try sys.unhex(32, x.id));
+                if (x.intro) |c| p.intro = try c.chain();
+                if (x.contact) {
+                    const s_ = try n.befriend(try sys.unhex(32, x.id));
+                    for (x.chains) |c| try s_.chains.append(gpa, try c.chain());
+                }
             }
             for (s.nodes, 0..) |x, i| (relay.add(n, x) catch continue).good = @intCast(s.nodes.len - i);
+            if (s.codes) |c| n.codes = try c.chain();
+            fresh_codes = s.codes == null;
             n.address = try gpa.dupe(u8, s.address);
             n.status = try gpa.dupe(u8, s.status);
             n.prefs = try gpa.dupe(u8, s.prefs);
@@ -494,6 +541,9 @@ pub const Node = struct {
             names.checkRetired(id, proof) catch continue;
             try n.retired.put(gpa, id, proof);
         }
+        // Codes we give out must still work after a restart.
+        if (fresh_codes) try n.trySave();
+        mail.forget(n, sys.now());
     }
 
     /// Reads our settings, friends and servers. Versions before 0.1 kept them in plain sight;
@@ -549,7 +599,8 @@ pub const Node = struct {
         for (events, n.events.items) |*x, e| x.* = try toJson(a, try e.json(a));
         var retired: std.ArrayList([]const u8) = .empty;
         for (n.retired.keys(), n.retired.values()) |id, proof| try retired.append(a, try retiredLine(a, id, proof));
-        // Letters on their way would arrive twice.
+        // Letters on their way would arrive twice. And what opens mail is forgotten after a while,
+        // which a file that is kept for years would undo.
         try keys.writeBackup(to, n.seed, .{ .state = try n.stateText(a, false), .events = events, .retired = retired.items });
     }
     fn retiredLine(a: Allocator, id: Hash, proof: [64]u8) ![]const u8 {
@@ -567,12 +618,12 @@ pub const Node = struct {
         try disk.write(try n.path(a, "state.sealed"), n.disk_key, "state", try n.stateText(a, true));
     }
 
-    fn stateText(n: *Node, a: Allocator, with_letters: bool) ![]const u8 {
+    fn stateText(n: *Node, a: Allocator, whole: bool) ![]const u8 {
         const SpaceJson = @typeInfo(@FieldType(Saved, "spaces")).pointer.child;
         const PersonJson = @typeInfo(@FieldType(Saved, "people")).pointer.child;
         var spaces: std.ArrayList(SpaceJson) = .empty;
         for (n.spaces.items) |s| if (s.peer == null)
-            try spaces.append(a, .{ .key = try a.dupe(u8, &sys.hex(s.key)), .name = s.name, .given = if (s.given) |x| try a.dupe(u8, &sys.hex(x)) else "" });
+            try spaces.append(a, .{ .key = try a.dupe(u8, &sys.hex(s.key)), .name = s.name, .given = if (s.given) |x| try a.dupe(u8, &sys.hex(x)) else "", .chains = if (whole) try ChainJson.all(a, s.chains.items) else &.{} });
         var people: std.ArrayList(PersonJson) = .empty;
         for (n.people.keys(), n.people.values()) |id, p| try people.append(a, .{
             .id = try a.dupe(u8, &sys.hex(id)),
@@ -581,15 +632,19 @@ pub const Node = struct {
             .relays = p.relays.items,
             .door = if (p.door) |t| try a.dupe(u8, &sys.hex(t)) else "",
             .token = if (p.token) |t| try a.dupe(u8, &sys.hex(t)) else "",
+            .intro = if (p.intro) |c| try ChainJson.from(a, c) else null,
+            .chains = for (n.spaces.items) |s| {
+                if (whole and s.peer != null and eql(&s.peer.?, &id)) break try ChainJson.all(a, s.chains.items);
+            } else &.{},
         });
         const LetterJson = @typeInfo(@FieldType(Saved, "letters")).pointer.child;
         var letters: std.ArrayList(LetterJson) = .empty;
-        if (with_letters) for (n.mail.letters.items) |x| {
+        if (whole) for (n.mail.letters.items) |x| {
             const data = try a.alloc(u8, x.data.len * 2);
             for (x.data, 0..) |b, i| data[i * 2 ..][0..2].* = sys.hex([1]u8{b});
             try letters.append(a, .{ .to = try a.dupe(u8, &sys.hex(x.to)), .tag = try a.dupe(u8, &sys.hex(x.tag)), .id = try a.dupe(u8, &sys.hex(x.id)), .data = data, .at = x.at });
         };
-        const s: Saved = .{ .spaces = spaces.items, .people = people.items, .nodes = try relay.goodNodes(n, a, 50), .address = n.address, .status = n.status, .prefs = n.prefs, .direct = n.direct, .relay = n.relay.offer, .homes = n.relay.homes.items, .letters = letters.items };
+        const s: Saved = .{ .codes = if (whole) try ChainJson.from(a, n.codes) else null, .spaces = spaces.items, .people = people.items, .nodes = try relay.goodNodes(n, a, 50), .address = n.address, .status = n.status, .prefs = n.prefs, .direct = n.direct, .relay = n.relay.offer, .homes = n.relay.homes.items, .letters = letters.items };
         return toJson(a, s);
     }
 
@@ -662,11 +717,11 @@ pub const Node = struct {
         return out;
     }
 
-    fn befriend(n: *Node, id: Hash) !void {
+    fn befriend(n: *Node, id: Hash) !*Space {
         if (eql(&id, &n.me.id())) return error.ThatIsYou;
         const key = try n.directKey(id);
         (try n.person(id)).contact = true;
-        _ = try n.addSpace(key, "", id);
+        return n.findSpace(try n.addSpace(key, "", id)).?;
     }
 
     pub fn token(n: *Node) [16]u8 {
@@ -794,12 +849,13 @@ pub const Node = struct {
     }
 
     /// Somebody who has our code, or is in a server with us, wants to talk.
-    pub fn receiveLetter(n: *Node, from: Hash, relays: []const u8) !void {
+    pub fn receiveLetter(n: *Node, from: Hash, relays: []const u8, given: Chain) !void {
         if (n.isRetired(from)) return error.Refused;
         try n.heardFrom(from, relays);
-        if ((try n.person(from)).contact) return;
-        try n.befriend(from);
+        const old = (try n.person(from)).contact;
+        try mail.learn(n, try n.befriend(from), given);
         n.save();
+        if (old) return;
         for (n.peers.items) |p| if (eql(&p.id(), &from)) {
             n.sendTags(p);
             try n.matchSpaces(p);
@@ -939,7 +995,7 @@ pub const Node = struct {
         if (p.shared.items.len > 0 and !eql(&id, &n.me.id())) {
             const key = try n.directKey(id);
             if (n.findSpace(spaceId(key)) == null and has(p.tags.items, tag(key, p.link.session.binding, id))) {
-                try n.befriend(id);
+                _ = try n.befriend(id);
                 n.save();
                 n.sendTags(p);
             }
@@ -949,6 +1005,7 @@ pub const Node = struct {
             if (p.shares(s.id) or !n.recognises(p, s)) continue;
             try p.shared.append(gpa, s.id);
             n.sendHave(p, s.id);
+            try mail.meet(p, s);
         }
         if (p.shared.items.len != before) {
             const known = try n.person(id);
@@ -966,7 +1023,7 @@ pub const Node = struct {
         }
     }
 
-    fn isMember(n: *Node, space: Hash, id: Hash) bool {
+    pub fn isMember(n: *Node, space: Hash, id: Hash) bool {
         if (n.findSpace(space)) |s| if (rules.banned(s, id)) return false;
         for (n.peers.items) |p| if (eql(&p.id(), &id) and p.shares(space)) return true;
         for (n.events.items) |e| if (eql(&e.space, &space) and eql(&e.author, &id)) return true;
@@ -1357,7 +1414,7 @@ pub const Node = struct {
             if (w.token.len > 0 and !p.network) {
                 const got = try sys.unhex(16, w.token);
                 if (std.crypto.timing_safe.eql([16]u8, got, n.token()) and !(try n.person(p.id())).contact) {
-                    try n.befriend(p.id());
+                    _ = try n.befriend(p.id());
                     n.save();
                     n.sendTags(p);
                 }
@@ -1410,6 +1467,13 @@ pub const Node = struct {
             // They may have matched a space a moment before we did.
             try n.matchSpaces(p);
             if (p.shares(space)) try n.sendMissing(p, space, w.ids);
+        } else if (eql(w.t, "chain")) {
+            const space = try sys.unhex(32, w.space);
+            try n.matchSpaces(p);
+            if (!p.shares(space)) return;
+            const s = n.findSpace(space) orelse return;
+            try mail.learn(n, s, .{ .name = try sys.unhex(16, w.item), .day = w.id, .key = try sys.unhex(32, w.data), .made = w.at });
+            n.save();
         } else if (eql(w.t, "events")) {
             for (w.events) |j| {
                 const fresh = n.receive(p, j) catch |e| switch (e) {
@@ -1465,6 +1529,7 @@ pub const Node = struct {
             if (x.name.len == 0 or x.name.len > 100) return error.BadName;
             const seed = sys.randomBytes(32);
             const id = try n.addSpace(rules.serverKey(seed, n.me.id()), x.name, null);
+            try mail.learn(n, n.findSpace(id).?, .new(sys.now()));
             n.save();
             // So that people we are already connected to can join right away.
             for (n.peers.items) |peer| n.sendTags(peer);
@@ -1507,8 +1572,11 @@ pub const Node = struct {
             try rules.unban(n, s, try sys.unhex(32, x.id));
             return "{}";
         }
+        if (eql(cmd, "steal")) return toJson(a, try mail.steal(n, a, x.value));
         if (eql(cmd, "invite")) {
-            var out: Invite = .{ .id = n.me.id(), .token = n.token(), .addresses = if (n.direct) try n.reachable(a) else "", .relays = try std.mem.join(a, ",", try relay.mine(n, a)) };
+            // Letters come after the code, so it opens nothing older.
+            const day = n.codes.today(sys.now() - 24 * 60 * 60 * 1000);
+            var out: Invite = .{ .day = day, .chain = try n.codes.at(day), .chain_name = n.codes.name, .id = n.me.id(), .token = n.token(), .addresses = if (n.direct) try n.reachable(a) else "", .relays = try std.mem.join(a, ",", try relay.mine(n, a)) };
             if (out.addresses.len + out.relays.len == 0) return error.NoRelay;
             if (x.space.len > 0) {
                 const s = n.findSpace(try sys.unhex(32, x.space)) orelse return error.UnknownSpace;
@@ -1516,6 +1584,11 @@ pub const Node = struct {
                 if (s.rules.outside) return error.Removed;
                 const now = rules.access(s);
                 out.space = .{ .key = s.key, .name = s.name, .access = if (eql(&now, &s.key)) null else now };
+                // A newcomer may read what is waiting.
+                const c = mail.newest(s, false) orelse return error.NobodyToAsk;
+                out.day = c.day;
+                out.chain = c.key;
+                out.chain_name = c.name;
             }
             return toJson(a, .{ .code = try out.encode(a) });
         }
@@ -1544,11 +1617,18 @@ pub const Node = struct {
                 const mine = n.findSpace(id).?;
                 if (s.access) |k| mine.given = k;
                 try rules.work(n, mine);
+                try mail.learn(n, mine, .{ .name = i.chain_name, .day = i.day, .key = i.chain, .made = sys.now() });
                 n.relay.stale = true;
             } else {
                 p.token = i.token;
-                try n.befriend(i.id);
-                try mail.write(n, i.id, mail.codeSecret(i.token));
+                p.intro = .{ .name = i.chain_name, .day = i.day, .key = i.chain };
+                const s = try n.befriend(i.id);
+                // They may have started over, and lost what they once made for us.
+                for (s.chains.items) |*c| if (!c.mine) {
+                    c.made = 0;
+                };
+                try mail.prepare(n, s);
+                try mail.introduce(n, s);
             }
             n.save();
             for (n.peers.items) |peer| {
@@ -1563,8 +1643,9 @@ pub const Node = struct {
         if (eql(cmd, "message")) { // open a direct conversation with somebody we share a server with
             const id = try sys.unhex(32, x.id);
             const fresh = if (n.people.get(id)) |p| !p.contact else true;
-            try n.befriend(id);
-            if (fresh) for (n.spaces.items) |s| if (s.peer == null and n.isMember(s.id, id)) try mail.write(n, id, mail.memberSecret(rules.access(&s), id));
+            const s = try n.befriend(id);
+            try mail.prepare(n, s);
+            if (fresh) try mail.introduce(n, s);
             n.save();
             for (n.peers.items) |peer| if (eql(&peer.id(), &id)) {
                 n.sendTags(peer);
@@ -1663,10 +1744,13 @@ test "invites survive the trip and junk is refused" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const i: Invite = .{ .id = @splat(3), .token = @splat(9), .space = .{ .key = @splat(5), .name = "Night Shift", .access = @splat(6) }, .addresses = "10.0.0.2:47110,example.org:1", .relays = "relay.example.org:47110" };
+    const i: Invite = .{ .day = 20_000, .chain = @splat(7), .chain_name = @splat(4), .id = @splat(3), .token = @splat(9), .space = .{ .key = @splat(5), .name = "Night Shift", .access = @splat(6) }, .addresses = "10.0.0.2:47110,example.org:1", .relays = "relay.example.org:47110" };
     const code = try i.encode(a);
     const back = try Invite.decode(a, code);
     try std.testing.expectEqualStrings("Night Shift", back.space.?.name);
+    try std.testing.expectEqual(i.day, back.day);
+    try std.testing.expectEqual(i.chain, back.chain);
+    try std.testing.expectEqual(i.chain_name, back.chain_name);
     try std.testing.expectEqual(@as(Hash, @splat(6)), back.space.?.access.?);
     try std.testing.expectEqualStrings(i.addresses, back.addresses);
     try std.testing.expectEqualStrings(i.relays, back.relays);

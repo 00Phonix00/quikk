@@ -4,14 +4,21 @@
 //! a box there, under a tag that changes monthly and that only its members can work out. Whoever
 //! was away looks into their boxes on coming back. A relay sees how much is in a box and when,
 //! but not whose it is, who wrote it or what it says.
+//!
+//! What opens it changes daily and is forgotten after a month (see chain.zig), so stealing
+//! somebody's key does not open what was recorded before. A server has one such chain, which
+//! its members and invite codes pass on, and another if its owner had to start over. Between two people, each makes one for the other to
+//! write with. It is handed over as soon as both are there, and until then in a letter.
 const std = @import("std");
-const c = std.c;
 const sys = @import("sys.zig");
 const net = @import("net.zig");
 const noise = @import("noise.zig");
 const relay = @import("relay.zig");
 const nodes = @import("node.zig");
 const rules = @import("rules.zig");
+const chain = @import("chain.zig");
+const Chain = chain.Chain;
+const Space = nodes.Space;
 const Node = nodes.Node;
 const Peer = nodes.Peer;
 const Event = nodes.Event;
@@ -183,8 +190,21 @@ fn boxTag(key: Hash, period: i64) Hash {
 }
 
 /// The same for every copy, so a relay keeps only one and nobody fetches what they have.
-fn itemId(key: Hash, event: Hash) Hash {
-    return keyed(key, "quikk/mail/id/v1", &.{&event});
+fn itemId(key: Hash, c: Chain, event: Hash) Hash {
+    return keyed(key, "quikk/mail/id/v2", &.{ &c.name, &event });
+}
+
+/// Takes the key of the conversation as well as the one of the day: whoever was removed from a
+/// server has only the second, and a thief who comes later only the first.
+fn mailKey(key: Hash, c: Chain, day: u32) !Hash {
+    return keyed(try c.at(day), "quikk/mail/key/v2", &.{&key});
+}
+
+fn withDay(a: Allocator, day: u32, parts: []const []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, std.mem.asBytes(&std.mem.nativeToLittle(u32, day)));
+    for (parts) |x| try out.appendSlice(a, x);
+    return out.items;
 }
 
 fn seal(a: Allocator, key: Hash, id: Hash, plain: []const u8) ![]u8 {
@@ -212,24 +232,26 @@ fn padded(a: Allocator, parts: []const []const u8) ![]u8 {
     return out.items;
 }
 
-fn sealEvent(a: Allocator, key: Hash, e: Event, relays: []const u8) ![]u8 {
+fn sealEvent(a: Allocator, key: Hash, c: Chain, now: i64, e: Event, relays: []const u8) ![]u8 {
     var numbers: [12]u8 = undefined;
     std.mem.writeInt(i64, numbers[0..8], e.at, .little);
     std.mem.writeInt(u16, numbers[8..10], @intCast(e.body.len), .little);
     std.mem.writeInt(u16, numbers[10..12], @intCast(relays.len), .little);
     const plain = try padded(a, &.{ &e.author, &e.sig, &numbers, e.body, relays });
-    return seal(a, noise.derive(key, "quikk/mail/key/v1"), itemId(key, e.id), plain);
+    const day = c.today(now);
+    return withDay(a, day, &.{try seal(a, try mailKey(key, c, day), itemId(key, c, e.id), plain)});
 }
 
-fn openEvent(a: Allocator, key: Hash, space: Hash, id: Hash, sealed: []const u8) !struct { event: Event, relays: []const u8 } {
-    const x = try unseal(a, noise.derive(key, "quikk/mail/key/v1"), id, sealed);
+fn openEvent(a: Allocator, key: Hash, c: Chain, space: Hash, id: Hash, sealed: []const u8) !struct { event: Event, relays: []const u8 } {
+    if (sealed.len < 4) return error.Damaged;
+    const x = try unseal(a, try mailKey(key, c, std.mem.readInt(u32, sealed[0..4], .little)), id, sealed[4..]);
     if (x.len < 108) return error.Damaged;
     const at = std.mem.readInt(i64, x[96..104], .little);
     const body_len: usize = std.mem.readInt(u16, x[104..106], .little);
     const relays_len: usize = std.mem.readInt(u16, x[106..108], .little);
     if (x.len < 108 + body_len + relays_len) return error.Damaged;
     const e = Event.rebuild(space, x[0..32].*, at, x[108..][0..body_len], x[32..96].*);
-    if (!std.mem.eql(u8, &itemId(key, e.id), &id)) return error.Damaged;
+    if (!std.mem.eql(u8, &itemId(key, c, e.id), &id)) return error.Damaged;
     try e.check();
     return .{ .event = e, .relays = x[108 + body_len ..][0..relays_len] };
 }
@@ -246,43 +268,199 @@ pub fn memberSecret(space_key: Hash, id: Hash) Hash {
     return keyed(space_key, "quikk/letters/member/v1", &.{&id});
 }
 
-fn letterProof(to: Hash, public: Hash, secret: Hash, relays: []const u8) Hash {
-    return keyed(secret, "quikk/letter/v1", &.{ &to, &public, relays });
+fn letterProof(to: Hash, public: Hash, secret: Hash, given: []const u8, relays: []const u8) Hash {
+    return keyed(secret, "quikk/letter/v2", &.{ &to, &public, given, relays });
 }
 
-fn sealLetter(a: Allocator, me: *const noise.Identity, to: Hash, secret: Hash, relays: []const u8) ![]u8 {
+/// `intro` is a chain that reader and writer both have already: the one from the code, or of
+/// the server where they met.
+fn letterKey(shared: Hash, secret: Hash, intro: Chain, day: u32) !Hash {
+    return keyed(shared, "quikk/letter/key/v2", &.{ &secret, &(try intro.at(day)) });
+}
+/// Name, key, time and first day of a chain.
+const given_len = 16 + 32 + 8 + 4;
+
+fn sealLetter(a: Allocator, me: *const noise.Identity, to: Hash, secret: Hash, intro: Chain, own: Chain, now: i64, relays: []const u8) ![]u8 {
     const once: X25519.KeyPair = .generateDeterministic(sys.randomBytes(32));
     const shared = try X25519.scalarmult(once.secret_key, try X25519.publicKeyFromEd25519(try .fromBytes(to)));
-    const sig = (try me.sign.sign(&letterProof(to, once.public_key, secret, relays), null)).toBytes();
+    var given: [given_len]u8 = undefined;
+    given[0..16].* = own.name;
+    given[16..48].* = own.key;
+    std.mem.writeInt(i64, given[48..56], own.made, .little);
+    std.mem.writeInt(u32, given[56..60], own.day, .little);
+    const sig = (try me.sign.sign(&letterProof(to, once.public_key, secret, &given, relays), null)).toBytes();
     var len: [2]u8 = undefined;
     std.mem.writeInt(u16, &len, @intCast(relays.len), .little);
-    const plain = try padded(a, &.{ &me.id(), &sig, &len, relays });
-    const sealed = try seal(a, keyed(shared, "quikk/letter/key/v1", &.{&secret}), once.public_key, plain);
-    return std.mem.concat(a, u8, &.{ &once.public_key, sealed });
+    const plain = try padded(a, &.{ &me.id(), &sig, &given, &len, relays });
+    const day = intro.today(now);
+    const sealed = try seal(a, try letterKey(shared, secret, intro, day), once.public_key, plain);
+    return withDay(a, day, &.{ &once.public_key, sealed });
 }
 
-fn openLetter(a: Allocator, me: *const noise.Identity, secret: Hash, data: []const u8) !struct { from: Hash, relays: []const u8 } {
-    if (data.len < 32) return error.Damaged;
-    const public = data[0..32].*;
+fn openLetter(a: Allocator, me: *const noise.Identity, secret: Hash, intro: Chain, data: []const u8) !struct { from: Hash, relays: []const u8, given: Chain } {
+    if (data.len < 36) return error.Damaged;
+    const public = data[4..36].*;
     const mine: X25519.KeyPair = try .fromEd25519(me.sign);
     const shared = try X25519.scalarmult(mine.secret_key, public);
-    const x = try unseal(a, keyed(shared, "quikk/letter/key/v1", &.{&secret}), public, data[32..]);
-    if (x.len < 98) return error.Damaged;
-    const len: usize = std.mem.readInt(u16, x[96..98], .little);
-    if (x.len < 98 + len) return error.Damaged;
-    const relays = x[98..][0..len];
+    const x = try unseal(a, try letterKey(shared, secret, intro, std.mem.readInt(u32, data[0..4], .little)), public, data[36..]);
+    const head = 96 + given_len + 2;
+    if (x.len < head) return error.Damaged;
+    const given = x[96..][0..given_len];
+    const len: usize = std.mem.readInt(u16, x[head - 2 ..][0..2], .little);
+    if (x.len < head + len) return error.Damaged;
+    const relays = x[head..][0..len];
     const from = x[0..32].*;
-    try Ed25519.Signature.fromBytes(x[32..96].*).verifyStrict(&letterProof(me.id(), public, secret, relays), try .fromBytes(from));
-    return .{ .from = from, .relays = relays };
+    try Ed25519.Signature.fromBytes(x[32..96].*).verifyStrict(&letterProof(me.id(), public, secret, given, relays), try .fromBytes(from));
+    return .{ .from = from, .relays = relays, .given = .{
+        .name = given[0..16].*,
+        .key = given[16..48].*,
+        .made = std.mem.readInt(i64, given[48..56], .little),
+        .day = std.mem.readInt(u32, given[56..60], .little),
+    } };
 }
 
 // ---------------------------------------------------------------- our own boxes
 
 const Mine = union(enum) {
     space: struct { id: Hash, key: Hash, until: i64 },
-    /// Letters, with the secret they are sealed with.
-    letters: Hash,
+    /// Letters, with the secret they are sealed with, from people in that server or with our code.
+    letters: struct { secret: Hash, space: ?Hash = null },
 };
+
+// ---------------------------------------------------------------- chains
+
+/// How many a server keeps, and a conversation between two people from each side.
+const max_chains = 4;
+
+pub fn newest(s: *const Space, mine: bool) ?*Chain {
+    var best: ?*Chain = null;
+    // Those without a time are kept for reading only.
+    for (s.chains.items) |*c| if (c.mine == mine and (s.peer == null or c.made > 0) and (best == null or c.made > best.?.made)) {
+        best = c;
+    };
+    return best;
+}
+/// What to write with: something the reader made, or else gets from us.
+fn writer(s: *const Space) ?Chain {
+    return (newest(s, false) orelse newest(s, true) orelse return null).*;
+}
+
+fn insert(s: *Space, c: Chain) !void {
+    var count: usize = 0;
+    var oldest: usize = 0;
+    for (s.chains.items, 0..) |x, i| if (x.mine == c.mine) {
+        if (count == 0 or x.made < s.chains.items[oldest].made) oldest = i;
+        count += 1;
+    };
+    if (count >= max_chains) _ = s.chains.orderedRemove(oldest);
+    try s.chains.append(gpa, c);
+}
+
+/// Makes sure there is a chain where it is up to us to make one.
+pub fn prepare(n: *Node, s: *Space) !void {
+    var c: Chain = .new(sys.now());
+    if (s.peer != null) {
+        if (newest(s, true) != null) return;
+        c.mine = true;
+    } else {
+        if (s.chains.items.len > 0 or s.rules.owner == null or !std.mem.eql(u8, &s.rules.owner.?, &n.me.id())) return;
+    }
+    try learn(n, s, c);
+    n.save();
+}
+
+/// Takes in a chain from somebody else, or one that was just made.
+pub fn learn(n: *Node, s: *Space, from: Chain) !void {
+    const now = sys.now();
+    var c = from;
+    c.made = @min(c.made, now);
+    for (s.chains.items) |*x| if (std.mem.eql(u8, &x.name, &c.name) and x.mine == c.mine) {
+        if (x.recover(c, now)) lookAgain(n);
+        return;
+    };
+    try insert(s, c);
+    lookAgain(n);
+    if (s.peer == null) for (n.peers.items) |p| if (p.shares(s.id)) handOver(p, s.*, c);
+}
+
+fn handOver(p: *Peer, s: Space, c: Chain) void {
+    Node.send(p, .{ .t = "chain", .space = &sys.hex(s.id), .item = &sys.hex(c.name), .data = &sys.hex(c.key), .id = c.day, .at = c.made });
+}
+/// Gives somebody who is there what they need for when they, or we, are not.
+pub fn meet(p: *Peer, s: *Space) !void {
+    if (s.peer == null) {
+        for (s.chains.items) |c| handOver(p, s.*, c);
+        return;
+    }
+    const own = newest(s, true);
+    // One that never left the two of us is better than one from a letter.
+    if (own == null or own.?.posted) {
+        var c: Chain = .new(@max(sys.now(), if (own) |x| x.made + 1 else 0));
+        c.mine = true;
+        try insert(s, c);
+    }
+    handOver(p, s.*, newest(s, true).?.*);
+}
+
+/// What we could not open may open now, and what we could not write can be written.
+fn lookAgain(n: *Node) void {
+    n.mail.junk.clearRetainingCapacity();
+    for (n.peers.items) |p| ask(n, p, false);
+    n.relay.stale = true;
+}
+
+/// Forgets the keys of days whose mail is gone. Connected or not.
+pub fn forget(n: *Node, now: i64) void {
+    const today = chain.dayOf(now);
+    var any = false;
+    if (n.codes.forget(today -| chain.keep_days)) any = true;
+    for (n.spaces.items) |s| for (s.chains.items) |*c| {
+        if (c.forget(today -| chain.keep_days)) any = true;
+    };
+    for (n.people.values()) |*p| if (p.intro) |*c| {
+        // We only write with these.
+        if (c.forget(today -| 2)) any = true;
+    };
+    if (any) n.save();
+}
+
+/// Lets somebody who may be away know that we want to talk, and gives them our chain, in every
+/// place where they look.
+pub fn introduce(n: *Node, s: *Space) !void {
+    const to = s.peer orelse return;
+    if (n.people.get(to)) |p| if (p.door != null and p.intro != null) try write(n, s, codeSecret(p.door.?), p.intro.?);
+    for (n.spaces.items) |*x| if (x.peer == null and n.isMember(x.id, to)) if (writer(x)) |c|
+        try write(n, s, memberSecret(rules.access(x), to), c);
+    n.save();
+}
+fn waiting(n: *Node, to: Hash) bool {
+    for (n.mail.letters.items) |x| if (std.mem.eql(u8, &x.to, &to)) return true;
+    return false;
+}
+
+/// What somebody can read who stole this folder and has everything a relay ever kept. For tests.
+pub fn steal(n: *Node, a: Allocator, path: []const u8) !struct { items: usize, read: usize } {
+    if (!@import("options").testing) return error.UnknownCommand;
+    var s: Store = try .open(path, 1 << 40, 0);
+    defer s.close();
+    var items: usize = 0;
+    var read: usize = 0;
+    for (s.boxes.keys()) |tag| for (s.list(tag)) |item| {
+        items += 1;
+        const data = try s.read(a, tag, item.id) orelse continue;
+        read += @intFromBool(opens(n, a, item.id, data));
+    };
+    return .{ .items = items, .read = read };
+}
+fn opens(n: *Node, a: Allocator, id: Hash, data: []const u8) bool {
+    for (n.spaces.items) |*s| {
+        for (s.chains.items) |c| {
+            for (rules.keys(s, a) catch return false) |k| if (openEvent(a, k.key, c, s.id, id, data)) |_| return true else |_| {};
+            if (openLetter(a, &n.me, memberSecret(rules.access(s), n.me.id()), c, data)) |_| return true else |_| {}
+        }
+    }
+    return if (openLetter(a, &n.me, codeSecret(n.token()), n.codes, data)) |_| true else |_| false;
+}
 
 pub const State = struct {
     /// Only nodes that others can call keep things for them.
@@ -306,11 +484,12 @@ pub fn start(n: *Node) !void {
 pub fn refresh(n: *Node) !void {
     const now = sys.now();
     const m = &n.mail;
+    for (n.spaces.items) |*s| try prepare(n, s);
     m.boxes.clearRetainingCapacity();
     var period = periodOf(now - keep_ms);
     const token = codeSecret(n.token());
     while (period <= periodOf(now + 60 * 60 * 1000)) : (period += 1) {
-        try m.boxes.put(gpa, boxTag(token, period), .{ .letters = token });
+        try m.boxes.put(gpa, boxTag(token, period), .{ .letters = .{ .secret = token } });
         for (n.spaces.items) |*s| {
             if (m.boxes.count() + 2 > max_boxes) break;
             var buf: [4096]u8 = undefined;
@@ -319,7 +498,7 @@ pub fn refresh(n: *Node) !void {
                 try m.boxes.put(gpa, boxTag(k.key, period), .{ .space = .{ .id = s.id, .key = k.key, .until = k.until } });
             if (s.peer != null) continue;
             const secret = memberSecret(rules.access(s), n.me.id());
-            try m.boxes.put(gpa, boxTag(secret, period), .{ .letters = secret });
+            try m.boxes.put(gpa, boxTag(secret, period), .{ .letters = .{ .secret = secret, .space = s.id } });
         }
     }
     // In an order that says nothing about what belongs together.
@@ -336,6 +515,10 @@ pub fn refresh(n: *Node) !void {
     while (i < m.letters.items.len) {
         if (now - m.letters.items[i].at < keep_ms) i += 1 else gpa.free(m.letters.swapRemove(i).data);
     }
+    // They may never have been back while the last one was there.
+    for (n.spaces.items) |*s| if (s.peer) |to| {
+        if (newest(s, false) == null and !waiting(n, to) and !n.connected(to)) try introduce(n, s);
+    };
 }
 
 /// Tells a relay which boxes to watch for us, or to stop.
@@ -364,33 +547,37 @@ pub fn leaveLetters(n: *Node, p: *Peer) void {
     for (n.mail.letters.items) |x| leave(p, x.tag, x.id, x.data);
 }
 
-fn leaveEvent(n: *Node, p: *Peer, key: Hash, e: Event) !void {
+fn leaveEvent(n: *Node, p: *Peer, key: Hash, c: Chain, e: Event) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const relays = try std.mem.join(a, ",", try relay.mine(n, a));
-    leave(p, boxTag(key, periodOf(e.at)), itemId(key, e.id), try sealEvent(a, key, e, relays));
+    leave(p, boxTag(key, periodOf(e.at)), itemId(key, c, e.id), try sealEvent(a, key, c, sys.now(), e, relays));
 }
 
 /// Leaves something we just said for those who are away.
 pub fn post(n: *Node, e: Event) void {
     const s = n.findSpace(e.space) orelse return;
+    // Without a chain it waits until somebody gives us one.
+    const c_ = writer(s) orelse return;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     for (rules.keys(s, arena.allocator()) catch return) |k| if (rules.belongs(s, k.key, e.at, e.body))
-        for (n.peers.items) |p| if (p.told != 0) leaveEvent(n, p, k.key, e) catch {};
+        for (n.peers.items) |p| if (p.told != 0) leaveEvent(n, p, k.key, c_, e) catch {};
 }
 
-/// Lets somebody who may be away know that we want to talk.
-pub fn write(n: *Node, to: Hash, secret: Hash) !void {
+fn write(n: *Node, s: *Space, secret: Hash, intro: Chain) !void {
+    const to = s.peer.?;
+    const own = newest(s, true) orelse return;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const data = try gpa.dupe(u8, try sealLetter(a, &n.me, to, secret, try std.mem.join(a, ",", try relay.mine(n, a))));
-    errdefer gpa.free(data);
     const now = sys.now();
+    const data = try gpa.dupe(u8, try sealLetter(a, &n.me, to, secret, intro, own.*, now, try std.mem.join(a, ",", try relay.mine(n, a))));
+    errdefer gpa.free(data);
     const letter: Letter = .{ .to = to, .tag = boxTag(secret, periodOf(now)), .id = sys.randomBytes(32), .data = data, .at = now };
     try n.mail.letters.append(gpa, letter);
+    own.posted = true;
     for (n.peers.items) |p| if (p.told != 0) leave(p, letter.tag, letter.id, letter.data);
 }
 
@@ -407,7 +594,8 @@ fn compare(n: *Node, p: *Peer, tag: Hash, ids: []const []const u8) !void {
         .space => |box| {
             const id = box.id;
             const key = box.key;
-            const s = n.findSpace(id).?;
+            const s = n.findSpace(id) orelse return;
+            const with = writer(s);
             const now = sys.now();
             const me = n.me.id();
             var own: usize = 0;
@@ -416,9 +604,11 @@ fn compare(n: *Node, p: *Peer, tag: Hash, ids: []const []const u8) !void {
                 i -= 1;
                 const e = n.events.items[i];
                 if (!std.mem.eql(u8, &e.space, &id) or !std.mem.eql(u8, &boxTag(key, periodOf(e.at)), &tag) or !rules.belongs(s, key, e.at, e.body)) continue;
-                if (there.swapRemove(itemId(key, e.id)) or !std.mem.eql(u8, &e.author, &me) or now - e.at >= keep_ms) continue;
+                const kept = if (with) |x| there.contains(itemId(key, x, e.id)) else true;
+                for (s.chains.items) |x| _ = there.swapRemove(itemId(key, x, e.id));
+                if (kept or !std.mem.eql(u8, &e.author, &me) or now - e.at >= keep_ms) continue;
                 own += 1;
-                if (own <= max_own) try leaveEvent(n, p, key, e);
+                if (own <= max_own) try leaveEvent(n, p, key, with.?, e);
             }
         },
     }
@@ -455,18 +645,26 @@ fn take(n: *Node, tag: Hash, id: Hash, data: []const u8) !void {
     try n.mail.junk.put(gpa, id, {});
     switch (mine) {
         .space => |box| {
-            const got = try openEvent(a, box.key, box.id, id, data);
+            // Anything we have no chain for yet is looked at again when we get one.
+            // We may have left a moment ago.
+            const s = n.findSpace(box.id) orelse return;
+            const got = for (s.chains.items) |x| {
+                break openEvent(a, box.key, x, box.id, id, data) catch continue;
+            } else return error.NoChain;
             // Whoever was removed still has the old key, but may not go on using it.
             if (got.event.at > box.until and !rules.bringsKey(got.event.body)) return error.Refused;
-            if (rules.banned(n.findSpace(box.id).?, n.me.id()) and !rules.isRule(got.event.body)) {
+            if (rules.banned(s, n.me.id()) and !rules.isRule(got.event.body)) {
                 _ = n.mail.junk.remove(id);
                 return error.Banned;
             }
             try n.receiveMail(got.event, got.relays);
         },
-        .letters => |secret| {
-            const got = try openLetter(a, &n.me, secret, data);
-            try n.receiveLetter(got.from, got.relays);
+        .letters => |box| {
+            const intros = if (box.space) |x| (n.findSpace(x) orelse return).chains.items else (&n.codes)[0..1];
+            const got = for (intros) |x| {
+                break openLetter(a, &n.me, box.secret, x, data) catch continue;
+            } else return error.NoChain;
+            try n.receiveLetter(got.from, got.relays, got.given);
         },
     }
 }
@@ -549,6 +747,7 @@ pub fn tick(n: *Node) void {
     const now = sys.now();
     if (n.mail.next_tidy > now) return;
     n.mail.next_tidy = now + 60 * 60 * 1000;
+    forget(n, now);
     if (n.mail.store) |*s| s.tidy(now) catch |e| std.log.err("could not tidy up mail: {t}", .{e});
 }
 
@@ -608,16 +807,22 @@ test "only members can open what is left for them" {
     const me: noise.Identity = try .fromSeed(@splat(4));
     const key, const space = .{ @as(Hash, @splat(8)), @as(Hash, @splat(1)) };
     const e = try Event.create(&me, space, 1000, "{\"t\":\"msg\",\"text\":\"hi\"}");
-    const id = itemId(key, e.id);
-    const sealed = try sealEvent(a, key, e, "relay.example.org:47110");
-    const got = try openEvent(a, key, space, id, sealed);
+    const now: i64 = 20_000 * 24 * 60 * 60 * 1000;
+    var c: Chain = .new(now);
+    const id = itemId(key, c, e.id);
+    const sealed = try sealEvent(a, key, c, now, e, "relay.example.org:47110");
+    const got = try openEvent(a, key, c, space, id, sealed);
     try std.testing.expectEqualStrings(e.body, got.event.body);
     try std.testing.expectEqualStrings("relay.example.org:47110", got.relays);
-    try std.testing.expectError(error.Damaged, openEvent(a, @splat(9), space, id, sealed));
-    try std.testing.expectError(error.Damaged, openEvent(a, key, space, @splat(0), sealed));
+    try std.testing.expectError(error.Damaged, openEvent(a, @splat(9), c, space, id, sealed));
+    try std.testing.expectError(error.Damaged, openEvent(a, key, .new(now), space, id, sealed));
+    try std.testing.expectError(error.Damaged, openEvent(a, key, c, space, @splat(0), sealed));
     // Short messages all look alike.
     const other = try Event.create(&me, space, 1000, "{\"t\":\"msg\",\"text\":\"a bit longer\"}");
-    try std.testing.expectEqual(sealed.len, (try sealEvent(a, key, other, "relay.example.org:47110")).len);
+    try std.testing.expectEqual(sealed.len, (try sealEvent(a, key, c, now, other, "relay.example.org:47110")).len);
+    // A month later not even members can.
+    _ = c.forget(20_001);
+    try std.testing.expectError(error.Forgotten, openEvent(a, key, c, space, id, sealed));
 }
 
 test "a letter shows its writer to its reader only" {
@@ -627,10 +832,17 @@ test "a letter shows its writer to its reader only" {
     const ana: noise.Identity = try .fromSeed(@splat(4));
     const ben: noise.Identity = try .fromSeed(@splat(5));
     const secret = codeSecret(@splat(3));
-    const data = try sealLetter(a, &ana, ben.id(), secret, "relay.example.org:1");
-    const got = try openLetter(a, &ben, secret, data);
+    const now: i64 = 20_000 * 24 * 60 * 60 * 1000;
+    var intro: Chain = .new(now);
+    const own: Chain = .new(now);
+    const data = try sealLetter(a, &ana, ben.id(), secret, intro, own, now, "relay.example.org:1");
+    const got = try openLetter(a, &ben, secret, intro, data);
+    try std.testing.expectEqual(own, got.given);
     try std.testing.expectEqual(ana.id(), got.from);
     try std.testing.expectEqualStrings("relay.example.org:1", got.relays);
-    try std.testing.expectError(error.Damaged, openLetter(a, &ana, secret, data));
-    try std.testing.expectError(error.Damaged, openLetter(a, &ben, codeSecret(@splat(2)), data));
+    try std.testing.expectError(error.Damaged, openLetter(a, &ana, secret, intro, data));
+    try std.testing.expectError(error.Damaged, openLetter(a, &ben, codeSecret(@splat(2)), intro, data));
+    try std.testing.expectError(error.Damaged, openLetter(a, &ben, secret, own, data));
+    _ = intro.forget(20_001);
+    try std.testing.expectError(error.Forgotten, openLetter(a, &ben, secret, intro, data));
 }

@@ -6,6 +6,7 @@
 //!   quikk-node <data folder> [port, or none to only call others] [ask]
 //!
 //! `quikk-node show <data folder>` prints what a folder holds, opened with its key file.
+//! `quikk-node restore <data folder> <backup>` puts a backup in place, with the same key file.
 //!
 //! With `ask` it relays for nobody until told `offer {"value":"on"}`, like the app.
 const std = @import("std");
@@ -39,6 +40,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         std.process.exit(2);
     }
     if (args.len == 3 and std.mem.eql(u8, args[1], "show")) return core.sys.output(try core.keys.show(arena.allocator(), args[2]));
+    if (args.len == 4 and std.mem.eql(u8, args[1], "restore")) return core.keys.restoreFile(arena.allocator(), args[2], args[3]);
     const port: ?u16 = if (args.len < 3) core.node.default_port else if (std.mem.eql(u8, args[2], "none")) null else try std.fmt.parseInt(u16, args[2], 10);
     const node = try core.node.Node.start(.{ .dir = args[1], .port = port, .guests = 1000, .mail_limit = 4 << 30, .direct = port != null and args.len < 4, .relay = if (args.len < 4) true else null, .hear = hear, .see = see, .emit = print });
 
