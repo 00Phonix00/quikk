@@ -78,11 +78,11 @@ spreads from app to app and through relays, so it does not have to keep asking.
 A version is only installed if `release.txt` lists it, signed with a key that is not on GitHub. So
 nobody who gets into the GitHub account, or runs a relay, can hand out a version of their own.
 
-To make a release, set the version in `build.zig.zon` and push a tag such as `v0.3.0`. When GitHub has
+To make a release, set the version in `build.zig.zon` and push a tag such as `v0.3.1`. When GitHub has
 built it, sign it on the computer with the key, then commit and push `release.txt`:
 
 ```bash
-node tools/release.ts sign v0.3.0
+node tools/release.ts sign v0.3.1
 ```
 
 ## Relays
@@ -166,7 +166,10 @@ developer account. Choose "Always Allow".
   apart by their keys.
 - While you know only one relay, it sees both your address and the codes friends use to find you.
   Relays that work together, or somebody who watches a lot of the network, could also connect the two.
-- Relays see when data flows and roughly how much, though not what it is.
+- Relays, and whoever watches the network, see when data flows and how much, though not what it is.
+  That shows that a call is going on, and for how long. Voices are sent at a steady rate, the same
+  whether somebody talks or not, but only between apps from version 0.3.1. Cameras, screens and the
+  sound of a screen are not steady: they show when something moves, scrolls or plays.
 - A relay gives up on a message after 30 days, or sooner when its storage is full.
 - The windows on Linux and Windows are new, and nobody has used them yet.
 - A cooldown goes by the times that people sign. Somebody with a changed app could make those up, so

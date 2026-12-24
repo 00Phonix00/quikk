@@ -293,6 +293,8 @@ const windows = struct {
     const Handle = ?*anyopaque;
     const Format = extern struct { tag: u16 = 3, channels: u16 = 1, rate: u32 align(2) = rate, bytes: u32 align(2) = rate * 4, block: u16 = 4, bits: u16 = 32, extra: u16 = 0 };
     const Header = extern struct { data: [*]f32, len: u32, used: u32 = 0, user: usize = 0, flags: u32 = 0, loops: u32 = 0, next: ?*anyopaque = null, reserved: usize = 0 };
+    extern "winmm" fn timeBeginPeriod(ms: u32) callconv(.winapi) u32;
+    extern "winmm" fn timeEndPeriod(ms: u32) callconv(.winapi) u32;
     extern "winmm" fn waveOutOpen(out: *Handle, device: u32, f: *const Format, event: usize, context: usize, flags: u32) callconv(.winapi) u32;
     extern "winmm" fn waveOutPrepareHeader(h: Handle, x: *Header, size: u32) callconv(.winapi) u32;
     extern "winmm" fn waveOutWrite(h: Handle, x: *Header, size: u32) callconv(.winapi) u32;
@@ -351,6 +353,8 @@ const windows = struct {
             return error.SoundFailed;
         }
         on.store(true, .release);
+        // Otherwise short waits take up to 16 ms, and sound leaves unevenly.
+        _ = timeBeginPeriod(1);
         threads[0] = std.Thread.spawn(.{}, play, .{ out, ready }) catch null;
         const filled = CreateEventW(null, 0, 0, null);
         var in: Handle = null;
@@ -361,7 +365,7 @@ const windows = struct {
         threads[1] = std.Thread.spawn(.{}, listen, .{ in, filled }) catch null;
     }
     fn close() void {
-        on.store(false, .release);
+        if (on.swap(false, .acq_rel)) _ = timeEndPeriod(1);
         for (&threads) |*t| {
             if (t.*) |x| x.join();
             t.* = null;

@@ -293,6 +293,8 @@ pub const Peer = struct {
     /// They can't be heard, or hear nobody.
     muted: bool = false,
     deafened: bool = false,
+    /// They know that empty sound is silence. Versions before 0.3.1 do not.
+    steady: bool = false,
     /// Where they are writing something, and since when.
     typing: ?Typing = null,
     /// Boxes they want to hear about.
@@ -348,6 +350,8 @@ pub const Wire = struct {
     /// The same for a camera, and for the sound that goes with a screen.
     camera: bool = false,
     sound: bool = false,
+    /// Whether empty sound is understood, see `Node.speak`.
+    steady: bool = false,
     muted: bool = false,
     deafened: bool = false,
 };
@@ -962,7 +966,7 @@ pub const Node = struct {
     pub fn sendVoice(n: *Node, p: *Peer) void {
         const v = n.voice orelse return send(p, .{ .t = "voice" });
         // Others only learn that we are not anywhere they know.
-        if (p.shares(v.space)) send(p, .{ .t = "voice", .space = &sys.hex(v.space), .item = v.channel(), .screen = n.sharing[0], .camera = n.sharing[1], .muted = n.muted, .deafened = n.deafened }) else send(p, .{ .t = "voice" });
+        if (p.shares(v.space)) send(p, .{ .t = "voice", .space = &sys.hex(v.space), .item = v.channel(), .screen = n.sharing[0], .camera = n.sharing[1], .muted = n.muted, .deafened = n.deafened, .steady = true }) else send(p, .{ .t = "voice" });
     }
 
     /// Lets others see that we can't be heard, or can't hear.
@@ -984,18 +988,20 @@ pub const Node = struct {
             send(p, .{ .t = "typing", .space = &sys.hex(space), .item = channel, .status = if (on) "on" else "" });
     }
 
-    /// Sends a piece of sound to everybody in the same voice channel.
+    /// Sends a piece of sound to everybody in the same voice channel. An empty one is silence. It
+    /// is as large as any other, so that nobody on the way can tell who is talking.
     pub fn speak(n: *Node, what: Heard, sound: []const u8) void {
-        if (sound.len == 0 or sound.len > max_sound) return;
+        if (sound.len > max_sound) return;
         var out: [3 + max_sound + sound_step]u8 = @splat(0);
         out[0] = if (what == .voice) sound_mark else screen_sound_mark;
         std.mem.writeInt(u16, out[1..3], @intCast(sound.len), .little);
         @memcpy(out[3..][0..sound.len], sound);
-        const size = 3 + (sound.len + sound_step - 1) / sound_step * sound_step;
+        const size = 3 + @max(1, (sound.len + sound_step - 1) / sound_step) * sound_step;
         n.lock.lock();
         defer n.lock.unlock();
         const v = n.voice orelse return;
         for (n.peers.items) |p| if (p.voice) |x| {
+            if (sound.len == 0 and !p.steady) continue;
             if (what == .screen and !(p.hears and p.views[0].watching)) continue;
             if (x.eql(v) and p.shares(v.space) and p.link.backlog() < max_sound_backlog) p.link.send(out[0..size]);
         };
@@ -1004,7 +1010,7 @@ pub const Node = struct {
     fn listen(n: *Node, p: *Peer, what: Heard, sound: []const u8) !void {
         if (p.network or sound.len < 3 or sound.len > 2 + max_sound + sound_step) return error.TooLong;
         const len = std.mem.readInt(u16, sound[0..2], .little);
-        if (len == 0 or len > max_sound or len > sound.len - 2) return error.TooLong;
+        if (len > max_sound or len > sound.len - 2) return error.TooLong;
         {
             n.lock.lock();
             defer n.lock.unlock();
@@ -1012,6 +1018,7 @@ pub const Node = struct {
             if (p.voice == null or !p.voice.?.eql(v) or !p.shares(v.space)) return;
             if (what == .screen and !p.views[0].watched) return;
         }
+        if (len == 0) return;
         if (n.hearFn) |hear| hear(p.id(), what, sound[2..][0..len]);
     }
 
@@ -1540,6 +1547,7 @@ pub const Node = struct {
             for (&p.views, [2]bool{ w.screen, w.camera }) |*v, on| v.sharing = on and p.voice != null;
             p.muted = w.muted;
             p.deafened = w.deafened;
+            p.steady = w.steady;
             screen.ask(n, p);
             n.emitState();
         } else if (eql(w.t, "typing")) {

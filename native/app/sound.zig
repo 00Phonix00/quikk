@@ -67,7 +67,7 @@ const Speaker = struct {
 };
 
 pub const Options = struct {
-    /// Receives each packet to send.
+    /// Receives a packet to send every 20 ms, for as long as the call lasts. Empty ones are silence.
     send: *const fn (packet: []const u8) void,
     /// Called when somebody starts or stops speaking.
     changed: *const fn () void,
@@ -89,6 +89,7 @@ pub var trouble: std.atomic.Value(Trouble) = .init(.none);
 var options: Options = undefined;
 var on: std.atomic.Value(bool) = .init(false);
 var thread: ?std.Thread = null;
+var sender: ?std.Thread = null;
 var microphone: Ring = .{};
 var speakers: [max_speakers]std.atomic.Value(?*Speaker) = @splat(.init(null));
 /// Guards adding and removing speakers. The playing side never takes it.
@@ -104,12 +105,15 @@ pub fn start(o: Options) void {
     on.store(true, .release);
     // Getting hold of the sound card takes a while.
     thread = std.Thread.spawn(.{}, work, .{}) catch null;
+    sender = std.Thread.spawn(.{}, pace, .{}) catch null;
 }
 
 pub fn stop() void {
     on.store(false, .release);
     if (thread) |t| t.join();
     thread = null;
+    if (sender) |t| t.join();
+    sender = null;
 }
 
 fn remember(when: *std.atomic.Value(i64)) void {
@@ -190,6 +194,64 @@ pub fn hear(who: [32]u8, packet: []const u8) void {
     remember(&s.heard_at);
 }
 
+/// Packets on their way from the microphone to the clock below.
+const Queue = struct {
+    const room = 6;
+    lock: core.sys.Mutex = .{},
+    packets: [room][voice.max_packet]u8 = undefined,
+    lens: [room]usize = undefined,
+    first: usize = 0,
+    count: usize = 0,
+    /// Two have to wait before the first leaves, since microphones are not that regular.
+    going: bool = false,
+
+    fn put(q: *Queue, packet: []const u8) void {
+        q.lock.lock();
+        defer q.lock.unlock();
+        // The clock of the sound card may be the faster one.
+        if (q.count == room) {
+            q.first = (q.first + 1) % room;
+            q.count -= 1;
+        }
+        const at = (q.first + q.count) % room;
+        @memcpy(q.packets[at][0..packet.len], packet);
+        q.lens[at] = packet.len;
+        q.count += 1;
+        if (q.count >= 2) q.going = true;
+    }
+    /// The next packet, or nothing, which is silence.
+    fn take(q: *Queue, to: *[voice.max_packet]u8) []const u8 {
+        q.lock.lock();
+        defer q.lock.unlock();
+        if (q.count == 0) q.going = false;
+        if (!q.going) return &.{};
+        const packet = q.packets[q.first][0..q.lens[q.first]];
+        @memcpy(to[0..packet.len], packet);
+        q.first = (q.first + 1) % room;
+        q.count -= 1;
+        return to[0..packet.len];
+    }
+};
+var queue: Queue = .{};
+
+/// Sends something every 20 ms, whether anybody talks or not. If it stopped in between, relays
+/// could tell from that alone who talks and when.
+fn pace() void {
+    queue = .{};
+    var due = core.sys.now();
+    while (on.load(.acquire)) {
+        const now = core.sys.now();
+        if (now < due) {
+            sleepMs(@intCast(@min(20, due - now)));
+            continue;
+        }
+        // After the computer slept, or its clock was set, nothing has to be made up for.
+        due = if (now - due > 200) now + 20 else due + 20;
+        var packet: [voice.max_packet]u8 = undefined;
+        options.send(queue.take(&packet));
+    }
+}
+
 fn work() void {
     var encoder: voice.Encoder = .{};
     if (!options.pretend) audio.open(.{ .heard = Ring.fromMicrophone, .wanted = mix }) catch {
@@ -237,7 +299,7 @@ fn work() void {
         } else if (core.sys.now() - held_at > 250) continue;
         if (muted.load(.monotonic) or silent_for > 25) continue;
         var out: [voice.max_packet]u8 = undefined;
-        options.send(encoder.encode(&in, &out));
+        queue.put(encoder.encode(&in, &out));
         if (loud >= quiet) remember(&spoke_at);
     }
     if (!options.pretend) audio.close();
@@ -282,7 +344,10 @@ fn mix(out: []f32) void {
 // ---------------------------------------------------------------- tests
 
 var sent: std.atomic.Value(u32) = .init(0);
+var ticks: std.atomic.Value(u32) = .init(0);
 fn loop(packet: []const u8) void {
+    _ = ticks.fetchAdd(1, .monotonic);
+    if (packet.len == 0) return;
     _ = sent.fetchAdd(1, .monotonic);
     hear(@splat(1), packet);
 }
@@ -329,7 +394,12 @@ test "the engine sends, plays, mutes and deafens" {
     muted.store(true, .monotonic);
     try soon.soon(soon.neither);
     const count = sent.load(.monotonic);
-    sleepMs(300);
+    const before = ticks.load(.monotonic);
+    const began = core.sys.now();
+    sleepMs(1000);
     try std.testing.expectEqual(count, sent.load(.monotonic));
+    // As much leaves as when somebody talks.
+    const due: i64 = @divTrunc(core.sys.now() - began, 20);
+    try std.testing.expect(@abs(@as(i64, ticks.load(.monotonic) - before) - due) <= 3);
     muted.store(false, .monotonic);
 }

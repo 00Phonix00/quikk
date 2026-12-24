@@ -31,6 +31,12 @@ await run(async () => {
   if (c.sounds.length || a.sounds.length) throw new Error('sound went to the wrong channel')
   console.log('ok  another channel hears nothing')
 
+  // Silence travels like sound does, but nobody takes it for some.
+  for (let i = 0; i < 20; i++) await a.plain('speak')
+  await a.speak('after silence')
+  await until('silence is not heard', () => b.sounds.length === 51 && b.sounds[50]!.data === 'after silence')
+  if ((await b.state()).online.length !== 2) throw new Error('silence broke a link')
+
   await b.call('voice', {})
   await until('leaving shows', async () => (await places(a)) === '-,garage')
   void a.speak('to nobody')
@@ -38,6 +44,6 @@ await run(async () => {
   await until('moving shows', async () => (await places(a)) === '-,lounge')
   void a.speak('to c')
   await until('and is enough to hear', () => c.sounds.some((s) => s.data === 'to c'))
-  if (b.sounds.length !== 50 || c.sounds.length !== 1) throw new Error('somebody heard too much')
+  if (b.sounds.length !== 51 || c.sounds.length !== 1) throw new Error('somebody heard too much')
   console.log('\nAll voice checks passed.')
 })
